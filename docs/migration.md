@@ -27,7 +27,7 @@ Sources: [`run_client`](../acsys/__init__.py), [legacy DPM and context dispatch]
    [`acsys --version` and `acsys doctor`](doctor.md) from that environment to
    check the installed version and local configuration. Neither command checks
    whether the endpoint is reachable or supports your requests.
-2. Keep the `run_client` → `DPMContext` → register → `start()` → read flow.
+2. In a script, keep the `run_client` → `DPMContext` → register → `start()` → read flow. In a notebook or another running event loop, use `await acsys.run_client_async(main, **kwargs)`. Python 3.14 no longer supports the old nested `run_client()` pattern here because the loop patch interferes with asyncio timeouts. See the [bounded snapshot example](applications/AGENTS.md).
    Use supported live DRFs and integer tags. Treat registration success as
    local only. Handle per-device statuses separately from timeouts,
    subscription errors, and completion; don't assume metadata or timed-array

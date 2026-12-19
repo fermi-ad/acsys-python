@@ -6,6 +6,9 @@
 - **Use legacy ACNET:** [install the published package](#installing-the-published-package) and see the [wiki examples](https://github.com/fermi-controls/acsys-python/wiki/Example-DAQ-scripts). ACNET (`acnetd`) is still the default transport.
 - **Switch an existing client:** see the [legacy-to-GraphQL migration guide](docs/migration.md) for API compatibility, feature gaps, and rollback.
 
+- **Use a coding assistant:** [application instructions](docs/applications/AGENTS.md) are copyable into a client project. [Contributor instructions](AGENTS.md) apply to this repository.
+- **Check preview coverage:** [application survey](docs/application-survey.md), [historical data](docs/history.md), and [EPICS fixtures](docs/epics.md).
+
 ## Opt-in GraphQL quickstart
 
 From the directory containing this checkout's `pyproject.toml`, install
