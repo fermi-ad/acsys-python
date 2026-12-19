@@ -73,7 +73,13 @@ acsys doctor --read DRF
 ```
 
 `--network` probes the configured GraphQL service without requesting a device
-reading. `--read DRF` implies `--network` and attempts a read for that request.
+reading. `--read DRF` implies `--network` and requires an explicit device request;
+there is no default device. Doctor sends the DRF unchanged and waits for only
+one reply, even for a periodic request. It succeeds if the first reply is a
+reading, then closes the subscription. It fails if the first reply is a device
+status or the check times out before a reply arrives. Prefer an immediate
+request (`@I`) for this check.
+
 Neither network test uses the local ACSys sign-in token or verifies that token
 with the server. A successful read does not establish support for other DRFs
 or permission to change device settings. When either network option is used,

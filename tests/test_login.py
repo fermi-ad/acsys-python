@@ -375,6 +375,17 @@ def test_doctor_probe(options, read, doctor_probe, diagnostics_only, capsys):
     assert ("Network not tested" in capsys.readouterr().out) == (not options)
 
 
+def test_doctor_read_requires_drf(doctor_probe, diagnostics_only, capsys):
+    with pytest.raises(SystemExit) as exc:
+        _cli.main(["doctor", "--read"])
+
+    assert exc.value.code == 2
+    assert doctor_probe == []
+    output = capsys.readouterr()
+    assert "argument --read: expected one argument" in output.err
+    assert not output.out
+
+
 def test_doctor_auth_and_network(monkeypatch, doctor_probe, capsys):
     monkeypatch.delenv("ACSYS_AUTH_ISSUER", raising=False)
     assert _cli.main(["doctor", "--auth", "--network"]) == 7

@@ -161,6 +161,45 @@ async def test_one_dpm_acquisition(monkeypatch, capsys, result):
 
 
 @pytest.mark.asyncio
+async def test_periodic_probe_stops_after_first_reply(monkeypatch, capsys):
+    drf = 'X:SYNTHETIC@p,50'  # 20 Hz (50 ms period).
+    connections = []
+    operations = []
+    closed = asyncio.Event()
+
+    async def handler(ws):
+        connections.append(ws)
+        await initialize(ws)
+        operation = json.loads(await ws.recv())
+        operations.append(operation)
+        # Burst separate replies without waiting for the client or sending a
+        # server-side complete. Later statuses must not alter the result.
+        for timestamp, result in [
+            (1000, {'__typename': 'Text', 'textValue': PRIVATE}),
+            (1050, {'__typename': 'StatusReply', 'status': -255}),
+            (1100, {'__typename': 'StatusReply', 'status': -256}),
+        ]:
+            await ws.send(json.dumps({'id': operation['id'], 'type': 'next', 'payload': {'data': {
+                'acceleratorData': {'refId': 0, 'data': [{'timestamp': timestamp, 'result': result}]},
+            }}}))
+        operations.extend([json.loads(message) async for message in ws])
+        closed.set()
+
+    async with server(handler) as url:
+        assert await run_probe(monkeypatch, url, drf) == 0
+        await asyncio.wait_for(closed.wait(), 1)
+
+    assert len(connections) == 1
+    subscribe, complete = operations  # No additional subscriptions or polling.
+    assert subscribe['type'] == 'subscribe'
+    assert subscribe['payload']['variables'] == {'drfs': [drf]}
+    assert complete == {'id': subscribe['id'], 'type': 'complete'}
+    output = capsys.readouterr()
+    assert output.out == 'DPM reading received.\n'
+    assert not output.err
+
+
+@pytest.mark.asyncio
 async def test_http_upgrade_timeout_closes_socket(monkeypatch, capsys):
     pytest.importorskip('websockets.asyncio.client')
     monkeypatch.setattr(_probe, '_TIMEOUT', 0.3)

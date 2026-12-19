@@ -421,7 +421,11 @@ def main(argv=None):
     doctor.add_argument(
         "--read",
         metavar="DRF",
-        help="Probe a GraphQL device read (implies --network)",
+        help=(
+            "Wait for one GraphQL reply, even for a periodic DRF, or time out. "
+            "A DRF is required; there is no default device. "
+            "Prefer an immediate request (@I). Implies --network."
+        ),
     )
     commands.add_parser("login", help="Sign in using the system browser")
     commands.add_parser("logout", help="Remove the local access token")

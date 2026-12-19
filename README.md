@@ -9,6 +9,8 @@
 - **Use a coding assistant:** [application instructions](docs/applications/AGENTS.md) are copyable into a client project. [Contributor instructions](AGENTS.md) apply to this repository.
 - **Check preview coverage:** [application survey](docs/application-survey.md), [historical data](docs/history.md), and [EPICS fixtures](docs/epics.md).
 
+- **Choose Python:** see the [Python support plan](docs/python-support.md) for tested versions, enterprise Linux exceptions and migration guidance.
+
 ## Opt-in GraphQL quickstart
 
 From the directory containing this checkout's `pyproject.toml`, install
