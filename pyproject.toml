@@ -22,13 +22,26 @@ dependencies = [
     "nest_asyncio",
 ]
 
+[project.scripts]
+acsys = "acsys._cli:main"
+
 [project.optional-dependencies]
+graphql = ["websockets>=15,<16"]
+login = [
+    "Authlib>=1.6.5,<2",
+    "requests>=2.32.4,<3",
+    "keyring>=25,<26",
+]
 settings = [
     "gssapi",
 ]
 dev = [
     "build",
     "wheel",
+]
+test = [
+    "pytest>=8.3,<9",
+    "pytest-asyncio>=0.26,<1",
 ]
 
 [tool.setuptools-git-versioning]

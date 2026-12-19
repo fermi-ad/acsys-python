@@ -1,0 +1,50 @@
+# Proposed native login for ACSys Python
+
+**Status: design only.** This proposal lets a person explicitly sign in for live GraphQL DPM reads without giving ACSys Python a password or shipping a client secret. It does not change the default ACNET transport or legacy GSSAPI. The Python feature does not offer settings, archived reads, or unattended service authentication. Backend permissions must enforce any corresponding token restrictions independently.
+
+## Source observations
+
+Committed sources were inspected with `git show HEAD:<path>` in each checkout:
+
+- ACSys Python: `e3260c56e4e1a50c5c1718c096fdf71ba514cdf6`
+- `../../rust/extapi-acsys`: `8569898ea14b57ae25f705ca1ad50b3764c8e3d2`
+
+The Python adapter observation below also uses uncommitted working-tree files, which are not pinned by the Python hash. No services were contacted. These observations do not establish deployed behavior.
+
+| Source | Observation |
+| --- | --- |
+| ACSys Python: committed `README.md`; working-tree [`README.md`](../README.md) (“Opt-in GraphQL DPM reads”), `acsys/__init__.py`, and `acsys/_graphql.py` | The committed README has no GraphQL adapter section, and `acsys/_graphql.py` is absent from the commit. The uncommitted README documents opt-in, read-only live DPM reads and gives `/acsys/s` in the example URL. The working-tree client takes its endpoint from `ACSYS_GRAPHQL_URL`, has no bearer-token configuration, and sends `connection_init` without an authorization payload. |
+| `extapi-acsys`: `src/graphql.rs:75–106`, `src/graphql/auth_handlers.rs:88–94,106–141,159–182` | `/acsys/s` looks for a string under the exact `Authorization` key in the `connection_init` payload. A lowercase key or non-string value is treated as absent by this handler; a string without the `Bearer ` prefix is rejected. The separate HTTP handler extracts bearer authorization from the HTTP header. Extraction and the unverified claim read by `unsafe_account` do not establish identity or authorization. |
+| `extapi-acsys`: `src/graphql/acsys.rs:265–284,559–577,744–776`, `src/g_rpc/dpm.rs:21–69,86–121` | The DPM-backed `live_data` and `archived_data` paths pass the optional bearer to `acquire_devices`; `set_device` also forwards a supplied bearer when metadata construction succeeds. If `acquire_devices` cannot build the authorization metadata, it warns and sends the request without it. `build_connection` hardcodes plaintext HTTP endpoints for DPM gRPC, so that hop does not encrypt a forwarded bearer. |
+
+**Deployment unknowns:** deployed versions and gateways, validation and authorization boundaries, anonymous access, and active-stream behavior on expiry or revocation. A WebSocket acknowledgment, decoded username, or successful read does not prove that authorization was enforced.
+
+## Decisions for sign-off
+
+Answer D1 first. Each owner is accountable for recording the decision and getting agreement from the other affected owners. Defaults below are proposals, not deployment facts.
+
+| ID | Accountable owner | Decision and proposed default |
+| --- | --- | --- |
+| D1 | DPM owner | Which live reads, if any, require login, and what does login buy? Identify protected reads and any intentionally public reads. If login adds no documented user benefit, defer the feature. |
+| D2 | GraphQL owner | Choose one access token with an audience covering both intended recipients, or exchange it for a DPM-specific token. Prefer exchange to narrow downstream exposure. Name the validator for each hop and require encrypted, authenticated transport before sending any bearer; do not use the observed plaintext hop. |
+| D3 | DPM owner | Define which users qualify and the minimum live-read scopes or roles. Require the enforcement point to validate token type, issuer, signature or introspection, audience, lifetime, and entitlement. A token issued for this feature should not authorize archived reads or settings, even when presented by another client. |
+| D4 | GraphQL owner | Define how missing, malformed, invalid, and insufficient authorization are handled across both hops. Permit genuinely absent authorization only for explicitly public reads. Reject malformed or unusable supplied authorization rather than dropping it, including on metadata construction failure. Agree how callers distinguish sign-in failures from backend denials. |
+| D5 | Keycloak admins | Approve the issuer, public client, consent/MFA policy, literal loopback addresses, callback path, and variable port support. Require authorization code with S256 and no client secret; do not enable broad redirect wildcards. |
+| D6 | Keycloak admins | Set access and refresh lifetimes, refresh issuance and rotation, and whether remembered sessions and `offline_access` are permitted. Default: no `offline_access`; do not offer persistent login without an explicit provider policy. Confirm revocation and browser SSO logout support. |
+| D7 | Keycloak admins | Decide whether to enable device authorization on this client or a separate public client. Default: disabled unless explicitly enabled. |
+| D8 | GraphQL owner | Decide how active subscriptions respond to expiry and revocation. Default: close by the presented token’s expiry; do not promise immediate revocation without backend enforcement. |
+| D9 | Python maintainers | Confirm opt-in UX, supported credential stores, and stream expiry reporting. Default: session-only, a five-minute browser attempt, and no silent retry as anonymous. |
+
+## Proposed client requirements
+
+- **Consent and browser (D5, D9).** The client MUST show the realm, API destination, live-read purpose, and storage choice before an explicit sign-in action. Remembering a session MUST require separate opt-in. The client MUST use the system browser; Keycloak handles identity selection, passwords, MFA, and provider consent. Import, connection, and retry MUST NOT launch a browser.
+- **Authorization (D3, D5).** The client MUST use the agreed HTTPS issuer and trusted discovery metadata, request only the agreed scopes, and use a fresh cryptographically random PKCE verifier (S256) and independent single-use state per attempt. No embedded browser, password grant, or client secret. If client-side identity is needed, use OIDC with a fresh nonce and library validation of signature, issuer, client audience, expiry, and nonce. An ID token MUST NOT be used as an API credential or retained by default.
+- **Callback and exchange (D5, D9).** Before opening the browser, the client MUST bind the agreed literal loopback address on an OS-assigned port and use the same exact redirect URI for authorization and exchange. HTTP is allowed only on that callback. Require the expected method, host/port and path, and exactly one matching state; unrelated or malformed requests MUST NOT consume the attempt. Consume a valid code or provider error once. Close the listener on completion, failure, cancellation, or timeout (proposed maximum: five minutes). Use a static completion page with no reflected parameters or third-party content. Exchange the code with the original verifier at the trusted HTTPS token endpoint; discard the code, verifier, and state afterward.
+- **API use and expiry (D2, D4, D8).** Treat the access token as opaque. Send it as `Authorization: Bearer …` in `connection_init` only to the agreed `wss` destination, never to a changed origin. Send refresh tokens only to Keycloak. Use the token response’s `expires_in`, not decoded claims, to set the expiry deadline; do not open an authenticated stream without a reliable deadline. Refresh when needed before opening a new connection. A refresh does not update an existing WebSocket: the client MUST close it by the presented token’s deadline and report why. The client MUST NOT silently retry as anonymous; D4 applies the same rule server-side.
+- **Storage and renewal (D6, D9).** Keep access and refresh tokens in memory by default. Persist only a refresh token, only with opt-in and a supported OS credential store isolated by issuer, client, and account. If the store is unavailable or locked, offer session-only sign-in. The client MUST serialize refreshes, replace rotated refresh tokens atomically, and require explicit sign-in if renewal fails. Never put tokens or codes in logs, command lines, environment variables, or config files; do not log callback URLs. Report failures without sensitive values.
+- **Logout (D6, D9).** The client MUST close authenticated connections, clear memory, and delete the saved credential regardless of provider reachability. If supported, attempt refresh-token revocation with a bounded timeout. Offer browser SSO logout separately if agreed; it can affect other apps. Any required ID-token hint goes only to the trusted logout endpoint. Neither local logout nor attempted revocation guarantees immediate invalidation of issued access tokens.
+- **Headless use (D7).** If enabled, show the trusted verification URL and user code only to the interactive user, who confirms the matching code in a browser on another device. Keep the device code in memory, honor provider polling and slowdown intervals, and stop on expiry, cancellation, or denial. Otherwise report that headless interactive sign-in is unsupported; do not expose the loopback listener remotely or ask users to paste passwords, tokens, or callback URLs.
+
+## Review gate
+
+Resolve D1–D9 before implementation; the reviewed revisions are pinned under Source observations. In a later, separately authorized check, test the public/protected distinction agreed in D1. For protected reads, verify that an entitled access token works and that absent, malformed, wrong-audience, expired, or insufficient tokens and ID tokens do not grant access. For intentionally public reads, verify the agreed anonymous behavior and that failed authenticated attempts do not silently downgrade. Verify the encrypted forwarding path, read-token exclusion from archived reads and settings, stream expiry, callback rejection and cleanup, session-only operation without a credential store, and local logout when the provider is unreachable.
