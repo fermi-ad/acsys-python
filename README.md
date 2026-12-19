@@ -207,7 +207,7 @@ pip install -e ".[dev]"
 
 This command installs your project in an editable mode along with all its development dependencies, like `build` and `wheel`.
 
-Make sure `pyproject.toml` has the correct version number.
+The package version is derived from Git tags at build time.
 
 ```bash
 make

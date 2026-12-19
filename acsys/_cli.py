@@ -326,7 +326,7 @@ def _doctor():
     for feature, extra, modules in (
         ("GraphQL", "graphql", ("websockets",)),
         ("Login", "login", ("authlib", "requests", "keyring")),
-        ("Settings", "settings", ("gssapi",)),
+        ("Legacy ACNET settings", "settings", ("gssapi",)),
     ):
         # Look up top-level modules only: dotted lookups may import the parent.
         missing = [name for name in modules if util.find_spec(name) is None]

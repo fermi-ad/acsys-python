@@ -262,13 +262,13 @@ def test_doctor_dependencies(endpoint, modules, diagnostics_only, monkeypatch, c
     assert f"Python: {'.'.join(map(str, sys.version_info[:3]))}" in output.out
     assert "Transport: " + ("GraphQL" if endpoint else "ACNET") in output.out
     if modules:
-        for feature in ("GraphQL", "Login", "Settings"):
+        for feature in ("GraphQL", "Login", "Legacy ACNET settings"):
             assert f"{feature}: dependencies found" in output.out
         assert "pip install" not in output.out
     else:
         assert "GraphQL: missing websockets" in output.out
         assert "Login: missing authlib, requests, keyring" in output.out
-        assert "Settings: missing gssapi" in output.out
+        assert "Legacy ACNET settings: missing gssapi" in output.out
         for extra in ("graphql", "login", "settings"):
             assert f'python -m pip install "acsys[{extra}]"' in output.out
         assert ("unset ACSYS_GRAPHQL_URL" in output.out) == bool(endpoint)
