@@ -4,6 +4,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import importlib
+from importlib import metadata, util
 import json
 from math import ceil
 import os
@@ -294,11 +295,66 @@ def _auth_status(config, store):
     return 0 if remaining > 0 else 1
 
 
+class _VersionAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        try:
+            version = metadata.version("acsys")
+        except metadata.PackageNotFoundError:
+            version = "unknown"
+        print(f"acsys {version}")
+        parser.exit()
+
+
+def _environment_type():
+    if sys.prefix != sys.base_prefix or hasattr(sys, "real_prefix"):
+        return "virtualenv"
+    if os.path.isdir(os.path.join(sys.prefix, "conda-meta")):
+        return "Conda"
+    return "system/other"
+
+
+def _doctor():
+    python_version = sys.version_info[:3]
+    print("Python: " + ".".join(map(str, python_version)))
+    if python_version < (3, 9, 21):
+        print("  Use Python 3.9.21 or newer and recreate your environment.")
+    print(f"Environment: {_environment_type()}")
+
+    # Match run_client's opt-in without printing or validating the endpoint.
+    graphql = bool(os.getenv("ACSYS_GRAPHQL_URL"))
+    print("Transport: " + ("GraphQL (opt-in)" if graphql else "ACNET (default)"))
+    for feature, extra, modules in (
+        ("GraphQL", "graphql", ("websockets",)),
+        ("Login", "login", ("authlib", "requests", "keyring")),
+        ("Settings", "settings", ("gssapi",)),
+    ):
+        # Look up top-level modules only: dotted lookups may import the parent.
+        missing = [name for name in modules if util.find_spec(name) is None]
+        if missing:
+            print(f"{feature}: missing {', '.join(missing)}")
+            print(f'  In this environment: python -m pip install "acsys[{extra}]"')
+            if extra == "graphql" and graphql:
+                print("  To use ACNET instead, unset ACSYS_GRAPHQL_URL.")
+        else:
+            print(f"{feature}: dependencies found")
+
+    print("Local checks only; dependency versions and services were not tested.")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="acsys", description="Manage a local ACSys sign-in."
+        prog="acsys",
+        description="Diagnose the local ACSys installation or manage sign-in.",
+    )
+    parser.add_argument(
+        "--version",
+        action=_VersionAction,
+        nargs=0,
+        help="Show the installed ACSys version and exit",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("doctor", help="Check the local ACSys environment")
     commands.add_parser("login", help="Sign in using the system browser")
     commands.add_parser("logout", help="Remove the local access token")
     auth = commands.add_parser("auth", help="Inspect local authentication")
@@ -306,6 +362,8 @@ def main(argv=None):
         "status", help="Show local sign-in status"
     )
     args = parser.parse_args(argv)
+    if args.command == "doctor":
+        return _doctor()
     try:
         config = ClientConfig.from_environment()
         fixed_redirect = args.command == "login" and _fixed_redirect_from_environment()

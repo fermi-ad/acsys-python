@@ -1,8 +1,10 @@
 import base64
 import hashlib
 import http.client
+from importlib import metadata, util
 import json
 import socket
+import sys
 from threading import Event
 from time import monotonic
 from types import SimpleNamespace
@@ -186,6 +188,117 @@ def install_browser(monkeypatch, env, replies=None, *, check_rejections=False):
 
     monkeypatch.setattr(_login_callback.webbrowser, "open", run)
     return errors, finished
+
+
+@pytest.fixture
+def diagnostics_only(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail(
+            "Diagnostics must not use auth config, keyring, browser, or sockets"
+        )
+
+    monkeypatch.setattr(_cli.ClientConfig, "from_environment", unexpected)
+    monkeypatch.setattr(_cli, "AccessStore", unexpected)
+    monkeypatch.setattr(_cli, "_authorize", unexpected)
+    monkeypatch.setattr(_login_callback.webbrowser, "open", unexpected)
+    monkeypatch.setattr(socket, "socket", unexpected)
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected)
+    monkeypatch.setattr(socket, "create_connection", unexpected)
+
+
+def test_cli_version(diagnostics_only, monkeypatch, capsys):
+    def installed_version(name):
+        assert name == "acsys"
+        return "1.2.3+test"
+
+    monkeypatch.setattr(metadata, "version", installed_version)
+    with pytest.raises(SystemExit) as exc:
+        _cli.main(["--version"])
+    assert exc.value.code == 0
+    output = capsys.readouterr()
+    assert output.out == "acsys 1.2.3+test\n"
+    assert output.err == ""
+
+
+def test_cli_version_without_metadata(diagnostics_only, monkeypatch, capsys):
+    def missing(name):
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(metadata, "version", missing)
+    with pytest.raises(SystemExit) as exc:
+        _cli.main(["--version"])
+    assert exc.value.code == 0
+    output = capsys.readouterr()
+    assert output.out == "acsys unknown\n"
+    assert output.err == ""
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [None, "", "wss://private.invalid/hidden"],
+    ids=["unset", "empty", "opt-in"],
+)
+@pytest.mark.parametrize(
+    "modules",
+    [(), ("websockets", "authlib", "requests", "keyring", "gssapi")],
+    ids=["base", "all-extras"],
+)
+def test_doctor_dependencies(endpoint, modules, diagnostics_only, monkeypatch, capsys):
+    if endpoint is None:
+        monkeypatch.delenv("ACSYS_GRAPHQL_URL", raising=False)
+    else:
+        monkeypatch.setenv("ACSYS_GRAPHQL_URL", endpoint)
+    for name in ("ISSUER", "CLIENT_ID", "SCOPE", "REDIRECT_URI"):
+        monkeypatch.setenv(f"ACSYS_AUTH_{name}", PRIVATE)
+
+    def find_spec(name):
+        assert name in {"websockets", "authlib", "requests", "keyring", "gssapi"}
+        return object() if name in modules else None
+
+    monkeypatch.setattr(util, "find_spec", find_spec)
+    assert _cli.main(["doctor"]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert f"Python: {'.'.join(map(str, sys.version_info[:3]))}" in output.out
+    assert "Transport: " + ("GraphQL" if endpoint else "ACNET") in output.out
+    if modules:
+        for feature in ("GraphQL", "Login", "Settings"):
+            assert f"{feature}: dependencies found" in output.out
+        assert "pip install" not in output.out
+    else:
+        assert "GraphQL: missing websockets" in output.out
+        assert "Login: missing authlib, requests, keyring" in output.out
+        assert "Settings: missing gssapi" in output.out
+        for extra in ("graphql", "login", "settings"):
+            assert f'python -m pip install "acsys[{extra}]"' in output.out
+        assert ("unset ACSYS_GRAPHQL_URL" in output.out) == bool(endpoint)
+    assert PRIVATE not in output.out
+    assert "://" not in output.out
+    if endpoint:
+        assert endpoint not in output.out
+
+
+@pytest.mark.parametrize("environment", ["virtualenv", "Conda", "system/other"])
+def test_doctor_environment(
+    environment, diagnostics_only, monkeypatch, tmp_path, capsys
+):
+    prefix = tmp_path / PRIVATE
+    prefix.mkdir()
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setattr(
+        sys, "base_prefix", str(tmp_path if environment == "virtualenv" else prefix)
+    )
+    monkeypatch.delattr(sys, "real_prefix", raising=False)
+    if environment == "Conda":
+        (prefix / "conda-meta").mkdir()
+    monkeypatch.setattr(sys, "version_info", (3, 9, 20))
+    assert _cli.main(["doctor"]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert f"Environment: {environment}" in output.out
+    assert "Python: 3.9.20" in output.out
+    assert "Python 3.9.21 or newer" in output.out
+    assert PRIVATE not in output.out
 
 
 def test_unconfigured(capsys, monkeypatch):
