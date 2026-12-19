@@ -114,14 +114,14 @@ or a dictionary -- in the case of basic status or alarm blocks.
 
     """
 
-    def __init__(self, tag, stamp, data, micros=None, meta={}):
+    def __init__(self, tag, stamp, data, micros=None, meta=None):
         super().__init__(tag)
         delta = datetime.timedelta(milliseconds=stamp)
         tz = datetime.timezone.utc
 
         self._stamp = datetime.datetime(1970, 1, 1, tzinfo=tz) + delta
         self._data = data
-        self._meta = meta
+        self._meta = {} if meta is None else meta
         self._micros = micros
 
     @property
@@ -420,11 +420,13 @@ This method is the preferred way to iterate over DPM replies.
         async with self._state_sem as lock:
             await self._connect(lock)
             self._qrpy = []
-            if self.can_set:
-                self.enable_settings()
+        # Both public operations acquire the state semaphore themselves.
+        if self.can_set:
+            await self.enable_settings()
+        async with self._state_sem as lock:
             await self._add_entries(lock, list(self._dev_list.items()))
-            if self.active:
-                await self.start(self.model)
+        if self.active:
+            await self.start(self.model)
 
     async def _find_dpm(self):
         dpm = await find_dpm(self.con, node=self.desired_node)
@@ -462,7 +464,7 @@ This method is the preferred way to iterate over DPM replies.
     def get_entry(self, tag):
         """Returns the DRF string associated with the 'tag'.
         """
-        self._dev_list.get(tag)
+        return self._dev_list.get(tag)
 
     async def _request(self, msg):
         _, msg = await self.con.request_reply(self.dpm_task, msg,
@@ -596,7 +598,7 @@ adding them one by one.
             if not isinstance(tag, int):
                 raise ValueError(f'tag must be an integer -- found {tag}')
             if not isinstance(drf, str):
-                raise ValueError('drf must be a string -- found {drf}')
+                raise ValueError(f'drf must be a string -- found {drf}')
 
         async with self._state_sem as lock:
             return (await self._add_entries(lock, entries))
@@ -867,7 +869,13 @@ in `.settings_enable()`, so it will be even more expensive.
     """
 
     def __init__(self, con, *, dpm_node=None):
-        self.dpm = DPM(con, dpm_node)
+        from acsys._graphql import SubscriptionConnection, SubscriptionList
+        if isinstance(con, SubscriptionConnection):
+            if dpm_node is not None:
+                raise NotImplementedError('GraphQL does not select a DPM node')
+            self.dpm = SubscriptionList(con)
+        else:
+            self.dpm = DPM(con, dpm_node)
 
     async def __aenter__(self):
         _log.debug('entering DPM context')

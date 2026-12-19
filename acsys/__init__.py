@@ -799,7 +799,13 @@ async def _create_socket():
         return proto
 
 async def __client_main(main, **kwargs):
-    con = await Connection.create()
+    import os
+    endpoint = os.getenv('ACSYS_GRAPHQL_URL')
+    if endpoint:
+        from ._graphql import SubscriptionConnection
+        con = SubscriptionConnection(endpoint)
+    else:
+        con = await Connection.create()
     try:
         result = (await main(con, **kwargs))
     finally:
