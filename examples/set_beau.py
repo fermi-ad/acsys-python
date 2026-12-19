@@ -44,7 +44,10 @@ def main():
         return 1
 
     try:
-        from acsys.settings import set_beau
+        if __package__:
+            from ._settings_demo import set_beau
+        else:
+            from _settings_demo import set_beau
 
         status = asyncio.run(set_beau(args.value))
     except KeyboardInterrupt:

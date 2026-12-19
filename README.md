@@ -2,14 +2,18 @@
 
 `acsys` is the interface to Fermilab data acquisition and control.
 
-- **Try GraphQL:** the [quickstart](#opt-in-graphql-quickstart) uses the unpublished, read-only GraphQL work in this `v0.x` checkout, not the package from the Fermilab index.
+- **Try GraphQL:** the [quickstart](#opt-in-graphql-quickstart) installs the read-only DPM adapter from this source checkout.
 - **Use legacy ACNET:** [install the published package](#installing-the-published-package) and see the [wiki examples](https://github.com/fermi-controls/acsys-python/wiki/Example-DAQ-scripts). ACNET (`acnetd`) is still the default transport.
+- **Switch an existing client:** see the [legacy-to-GraphQL migration guide](docs/migration.md) for API compatibility, feature gaps, and rollback.
 
 ## Opt-in GraphQL quickstart
 
-Run the install commands from the checkout root. This checkout requires
-Python 3.9.21 or newer (Python 3.9.20 and earlier are not supported). Choose
-one install method:
+From the directory containing this checkout's `pyproject.toml`, install
+`.[graphql]` into a separate environment so you run the code documented here
+without replacing an existing installation. For the uv or venv examples,
+check that `python3 --version` reports Python 3.9.21 or newer. If it does not,
+substitute the path to a supported Python interpreter for `python3` below.
+Choose one install method:
 
 ```bash
 # uv
@@ -45,8 +49,9 @@ python -m pip install -e '.[graphql]'
 The channel flags apply to Conda, not pip. The pip command installs this
 checkout in editable mode and resolves Python dependencies separately.
 
-Run the [live clock demo](examples/live_clock.py) from the same directory. It
-makes a real, read-only connection to Fermilab; it is not an offline smoke test.
+Run the experimental [live clock demo](examples/live_clock.py) from the same
+directory. It makes a real, read-only connection to Fermilab; it is not an
+offline smoke test.
 If your deployment owner provides a different endpoint, substitute its full
 WebSocket subscription URL.
 
@@ -71,6 +76,11 @@ automatic fallback to ACNET if GraphQL fails.
 
 ### Troubleshooting
 
+Use [`acsys --version` and `acsys doctor`](docs/doctor.md) from the environment
+where you installed this checkout. If your venv is not activated, use
+`.venv/bin/acsys` instead of `acsys`. These commands report the installed
+version and local configuration without contacting either backend.
+
 - **Wrong Python or missing imports:** check `python --version`, `python -c "import sys; print(sys.executable)"`, and `python -m pip --version` using the interpreter you intend to run (use `.venv/bin/python` for an unactivated venv). Install `.[graphql]` with that interpreter's pip. If the Python version is too old, choose a supported interpreter and recreate the virtual environment, or activate a compatible Conda environment.
 - **Works in the terminal but not in Jupyter:** install `ipykernel` in the environment where you installed `acsys`: `conda install --override-channels -c conda-forge ipykernel` in the active non-`base` Conda environment, or `.venv/bin/python -m pip install ipykernel` for a venv. Using that environment's Python, run `python -m ipykernel install --user --name acsys-dev --display-name "Python (acsys-dev)"` (choose a unique name). Select that kernel in Jupyter and check `sys.executable` in the notebook; the kernel's Python, not the Jupyter server's, must be the one with `acsys` installed.
 - **Connection or handshake error:** check network access, TLS, and proxy configuration. Use the full `wss://` subscription URL (`/acsys/s`, not `/acsys`). The endpoint must negotiate `graphql-transport-ws` and expose `acceleratorData`.
@@ -89,13 +99,18 @@ python3 -m pip install acsys --extra-index-url https://www-bd.fnal.gov/pip3
 
 The command above will get you up and going quickly. See usage examples in the [wiki](https://github.com/fermi-controls/acsys-python/wiki).
 
-If you need to perform settings, you will need the optional authentication library, `gssapi`.
+For **legacy ACNET DPM settings**, install the optional `settings` extra for
+`gssapi`. Reads do not require it. From the Fermilab index:
 
 ```bash
 python3 -m pip install "acsys[settings]" --extra-index-url https://www-bd.fnal.gov/pip3
 ```
 
-Note: This package only authenticates you as a user. There are other requirements to be able to set devices. Please make a request to the Controls Department for setting access.
+For an editable install from the checkout root, use
+`python -m pip install -e '.[settings]'` with the intended environment's
+interpreter. Legacy settings also require valid Kerberos credentials and
+separate device-setting authorization from the Controls Department. Installing
+the extra does not grant access or enable GraphQL DPM writes.
 
 ## GraphQL limitations and differences from legacy DPM
 
@@ -158,8 +173,15 @@ blocks are distinct from per-device ACNET statuses. The inspected Rust live
 path does not translate those blocks; supporting them would require upstream
 translation as well as client mapping.
 
-GraphQL device settings, DPM node/model selection, archival reads, structured
-replies, and low-level ACNET APIs are outside this adapter. The client rejects
+The GraphQL DPM adapter does not support writes: `enable_settings()` and
+`apply_settings()` raise `NotImplementedError`. The
+[source-tree settings demo helper](examples/_settings_demo.py) is not included
+in the wheel or part of the DPM adapter. See the
+[migration guide](docs/migration.md#optional-login-and-experimental-demos)
+for the distinction between login and the demos.
+
+DPM node/model selection, archival reads, structured replies, and low-level
+ACNET APIs are also outside this adapter. The client rejects
 any DRF containing `<` at registration, including historical source suffixes
 such as `<-LOGGER:1700000000000:1700000001000`. The live GraphQL server would
 strip the first `<` and everything after it, so sending such a DRF could

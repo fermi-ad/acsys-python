@@ -1,5 +1,7 @@
 import asyncio
 import json
+from importlib import util
+from pathlib import Path
 from threading import get_ident
 from types import SimpleNamespace
 
@@ -69,7 +71,10 @@ def offline(monkeypatch):
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/fake/ca.pem")
     monkeypatch.setenv("ACSYS_GRAPHQL_URL", "wss://other.example.invalid/acsys/s")
 
-    from acsys import settings
+    path = Path(__file__).resolve().parents[1] / "examples" / "_settings_demo.py"
+    spec = util.spec_from_file_location("_settings_demo", path)
+    settings = util.module_from_spec(spec)
+    spec.loader.exec_module(settings)
 
     monkeypatch.setattr(settings, "time", lambda: NOW)
     return settings, state

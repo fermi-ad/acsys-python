@@ -5,8 +5,8 @@ import math
 from enum import Enum
 from time import time
 
-from ._cli import AccessStore, ClientConfig, LoginError
-from .status import Status
+from acsys._cli import AccessStore, ClientConfig, LoginError
+from acsys.status import Status
 
 __all__ = ["set_beau", "set_amanda_410", "SettingError", "SettingOutcomeUnknown"]
 
