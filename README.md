@@ -7,7 +7,9 @@
 
 ## Opt-in GraphQL quickstart
 
-From the checkout root, use Python 3.9.21 or newer. Choose one install method:
+Run the install commands from the checkout root. This checkout requires
+Python 3.9.21 or newer (Python 3.9.20 and earlier are not supported). Choose
+one install method:
 
 ```bash
 # uv
@@ -21,6 +23,28 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[graphql]'
 ```
 
+**Miniforge (new environment):** With Miniforge installed, create and activate
+an environment using only the `conda-forge` Conda channel:
+
+```bash
+conda create --override-channels -c conda-forge -n acsys-dev python=3.12 pip
+conda activate acsys-dev
+python -m pip install -e '.[graphql]'
+```
+
+**Existing Conda environment:** Replace `my-env` with your environment's name.
+Use an environment other than `base` with a supported Python version. If pip
+is missing, install it with `conda install --override-channels -c conda-forge pip`
+after activating the environment.
+
+```bash
+conda activate my-env
+python -m pip install -e '.[graphql]'
+```
+
+The channel flags apply to Conda, not pip. The pip command installs this
+checkout in editable mode and resolves Python dependencies separately.
+
 Run the [live clock demo](examples/live_clock.py) from the same directory. It
 makes a real, read-only connection to Fermilab; it is not an offline smoke test.
 If your deployment owner provides a different endpoint, substitute its full
@@ -29,6 +53,9 @@ WebSocket subscription URL.
 ```bash
 ACSYS_GRAPHQL_URL=wss://ad-api.fnal.gov/acsys/s .venv/bin/python examples/live_clock.py
 ```
+
+If you used Conda, replace `.venv/bin/python` with `python` while the
+Conda environment is active.
 
 Expect a table of UTC timestamps, device requests, tags, and values. Clock
 readings and snapshots can interleave. On success, the script prints one
@@ -44,7 +71,8 @@ automatic fallback to ACNET if GraphQL fails.
 
 ### Troubleshooting
 
-- **Missing `websockets`:** install `.[graphql]` and run the demo with the same virtual environment's Python.
+- **Wrong Python or missing imports:** check `python --version`, `python -c "import sys; print(sys.executable)"`, and `python -m pip --version` using the interpreter you intend to run (use `.venv/bin/python` for an unactivated venv). Install `.[graphql]` with that interpreter's pip. If the Python version is too old, choose a supported interpreter and recreate the virtual environment, or activate a compatible Conda environment.
+- **Works in the terminal but not in Jupyter:** install `ipykernel` in the environment where you installed `acsys`: `conda install --override-channels -c conda-forge ipykernel` in the active non-`base` Conda environment, or `.venv/bin/python -m pip install ipykernel` for a venv. Using that environment's Python, run `python -m ipykernel install --user --name acsys-dev --display-name "Python (acsys-dev)"` (choose a unique name). Select that kernel in Jupyter and check `sys.executable` in the notebook; the kernel's Python, not the Jupyter server's, must be the one with `acsys` installed.
 - **Connection or handshake error:** check network access, TLS, and proxy configuration. Use the full `wss://` subscription URL (`/acsys/s`, not `/acsys`). The endpoint must negotiate `graphql-transport-ws` and expose `acceleratorData`.
 - **Timeout, early completion, or ACNET status:** the WebSocket alone does not guarantee readings. The endpoint needs a working gRPC connection to upstream DPM. For a device status, use the printed device request and tag to identify the failed read.
 - **Authorization error:** ask the deployment owner which endpoint permits this client. The adapter sends no bearer token; the separate [local login CLI](docs/login.md) does not authenticate GraphQL reads.
