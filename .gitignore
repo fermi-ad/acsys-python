@@ -141,8 +141,11 @@ cython_debug/
 # Application specific
 acsys.tgz
 /tests/*
+!/tests/test_epics.py
 !/tests/test_graphql.py
+!/tests/test_history.py
 !/tests/test_login.py
+!/tests/test_probe.py
 !/tests/test_settings.py
 .python-version
 .vscode

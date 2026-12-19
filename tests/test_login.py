@@ -282,8 +282,9 @@ def test_doctor_dependencies(endpoint, modules, diagnostics_only, monkeypatch, c
 def test_doctor_environment(
     environment, diagnostics_only, monkeypatch, tmp_path, capsys
 ):
-    prefix = tmp_path / PRIVATE
+    prefix = tmp_path / "active"
     prefix.mkdir()
+    monkeypatch.setenv("ACSYS_AUTH_CLIENT_ID", PRIVATE)
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(
         sys, "base_prefix", str(tmp_path if environment == "virtualenv" else prefix)
@@ -298,7 +299,87 @@ def test_doctor_environment(
     assert f"Environment: {environment}" in output.out
     assert "Python: 3.9.20" in output.out
     assert "Python 3.9.21 or newer" in output.out
+    assert str(prefix) in output.out
     assert PRIVATE not in output.out
+
+
+@pytest.mark.parametrize("path_python", ["active", "alias", "other-venv", "base", None])
+def test_doctor_path_python(path_python, diagnostics_only, monkeypatch, tmp_path, capsys):
+    python = "python.exe" if sys.platform == "win32" else "python"
+    base = tmp_path / "base" / "bin" / python
+    base.parent.mkdir(parents=True)
+    base.touch(mode=0o755)
+    active = tmp_path / "active"
+    alias = tmp_path / "alias"
+    try:
+        for env in (active, tmp_path / "other-venv"):
+            binary = env / "bin" / python
+            binary.parent.mkdir(parents=True)
+            binary.symlink_to(base)
+        alias.symlink_to(active, target_is_directory=True)
+    except (NotImplementedError, OSError):
+        pytest.skip("Creating symlinks is unavailable on this system")
+    executable = active / "bin" / python
+    monkeypatch.setattr(sys, "prefix", str(active))
+    monkeypatch.setattr(sys, "base_prefix", str(base.parent.parent))
+    monkeypatch.setattr(sys, "executable", str(executable))
+    monkeypatch.setenv("VIRTUAL_ENV", str(alias))
+    monkeypatch.setenv("CONDA_PREFIX", str(base.parent.parent))
+    if path_python:
+        monkeypatch.setenv("PATH", str(tmp_path / path_python / "bin"))
+    else:
+        monkeypatch.delenv("PATH", raising=False)
+    monkeypatch.setattr(metadata, "version", lambda name: "1.2.3+doctor")
+    assert _cli.main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "acsys 1.2.3+doctor" in out
+    assert f"Python executable: {executable}\n" in out
+    assert f"Active prefix: {active}\n" in out
+    assert f"Inherited VIRTUAL_ENV: {alias}\n" in out
+    assert f"Inherited CONDA_PREFIX: {base.parent.parent}\n" in out
+    assert "VIRTUAL_ENV differs" not in out
+    assert "CONDA_PREFIX differs" in out
+    assert ("PATH python differs" in out) == (path_python in {"other-venv", "base"})
+    assert "Cannot infer shell aliases" in out
+    if path_python:
+        assert f"PATH python: {tmp_path / path_python / 'bin' / python}\n" in out
+    else:
+        assert "PATH python: not found" in out
+
+
+@pytest.fixture
+def doctor_probe(monkeypatch):
+    calls = []
+
+    def probe(read=None):
+        calls.append(read)
+        return 7
+
+    monkeypatch.setitem(sys.modules, "acsys._probe", SimpleNamespace(probe=probe))
+    return calls
+
+
+@pytest.mark.parametrize(
+    "options,read",
+    [
+        ([], None),
+        (["--network"], None),
+        (["--read", "M:OUTTMP@I"], "M:OUTTMP@I"),
+        (["--network", "--read", "M:OUTTMP@I"], "M:OUTTMP@I"),
+        (["--read", ""], ""),
+    ],
+)
+def test_doctor_probe(options, read, doctor_probe, diagnostics_only, capsys):
+    assert _cli.main(["doctor", *options]) == (7 if options else 0)
+    assert doctor_probe == ([read] if options else [])
+    assert ("Network not tested" in capsys.readouterr().out) == (not options)
+
+
+def test_doctor_auth_and_network(monkeypatch, doctor_probe, capsys):
+    monkeypatch.delenv("ACSYS_AUTH_ISSUER", raising=False)
+    assert _cli.main(["doctor", "--auth", "--network"]) == 7
+    assert doctor_probe == [None]
+    assert "unconfigured" in capsys.readouterr().err
 
 
 def test_unconfigured(capsys, monkeypatch):
@@ -334,7 +415,9 @@ def test_invalid_issuer(issuer, oauth, monkeypatch, capsys):
         (None, 1, "Not signed in locally.", None),
     ],
 )
+@pytest.mark.parametrize("command", [["auth", "status"], ["doctor", "--auth"]])
 def test_auth_status_local_only(
+    command,
     remaining,
     expected_code,
     expected_state,
@@ -359,7 +442,7 @@ def test_auth_status_local_only(
             {"access_token": ACCESS, "expires_at": expires_at, "sub": PRIVATE}
         )
 
-    assert _cli.main(["auth", "status"]) == expected_code
+    assert _cli.main(command) == expected_code
     output = capsys.readouterr()
     assert output.err == ""
     assert expected_state in output.out

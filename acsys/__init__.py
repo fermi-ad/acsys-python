@@ -4,7 +4,8 @@ services and use ACSys resources.
 
 To use this library, your main function should be marked `async` and
 take a single parameter which will be the ACSys Connection object.
-Your function should get passed to `acsys.run_client()`.
+Pass your function to `acsys.run_client()` in a synchronous script, or
+use `await acsys.run_client_async(main)` in an already-running event loop.
 
 This library writes to the 'acsys' logger. Your script can configure
 the logger as it sees fit.
@@ -109,6 +110,7 @@ import logging
 import array
 import socket
 import struct
+import sys
 import acsys.status as status
 
 
@@ -119,12 +121,14 @@ __version__ = metadata.version('acsys')
 __all__ = [
     '__version__',
     'Connection',
+    'run_client_async',
 ]
 
 from acsys.status import ACNET_DISCONNECTED
 
-import nest_asyncio
-nest_asyncio.apply()
+if sys.version_info < (3, 14):
+    import nest_asyncio
+    nest_asyncio.apply()
 
 _log = logging.getLogger(__name__)
 
@@ -305,7 +309,7 @@ directly interact with the local ACSys service.
 Creates a disconnected instance of a Connection object. This instance
 can't be properly used until further steps are completed.  SCRIPTS
 SHOULDN'T CREATE CONNECTIONS; they should receive a properly created
-one indirectly through `acsys.run_client()`.
+one indirectly through `acsys.run_client()` or `acsys.run_client_async()`.
 
         """
         self._raw_handle = 0
@@ -711,8 +715,9 @@ isn't an integer, ValueError is raised.
         if done_fut is not None:
             pending.add(done_fut)
 
+        reqid = await self._mk_req(remtsk, message, 1, proto, timeout)
+        done = False
         try:
-            reqid = await self._mk_req(remtsk, message, 1, proto, timeout)
             rpy_q = asyncio.Queue()
 
             def handler(rpy, last):
@@ -735,7 +740,6 @@ isn't an integer, ValueError is raised.
 
             # This section implements the async generator.
 
-            done = False
             while not done:
                 next_reply = rpy_q.get()
                 reply_task = asyncio.create_task(next_reply)
@@ -765,8 +769,7 @@ isn't an integer, ValueError is raised.
 
             if not done:
                 _log.debug('canceling request %d', reqid)
-                loop = asyncio.get_event_loop()
-                loop.run_until_complete(self._cancel(reqid))
+                await self._cancel(reqid)
 
     async def ping(self, node):
         """Pings an ACSys node.
@@ -798,7 +801,14 @@ async def _create_socket():
         _, proto = await loop.create_connection(__AcnetdProtocol, sock=s)
         return proto
 
-async def __client_main(main, **kwargs):
+async def run_client_async(main, **kwargs):
+    """Await ``main(connection, **kwargs)`` and return its result.
+
+    Uses the current event loop without starting or stopping it. If
+    ``ACSYS_GRAPHQL_URL`` is set and non-empty, the connection uses GraphQL;
+    otherwise it uses ACNET. The caller owns the lifetime of any background
+    tasks it starts.
+    """
     import os
     endpoint = os.getenv('ACSYS_GRAPHQL_URL')
     if endpoint:
@@ -807,11 +817,9 @@ async def __client_main(main, **kwargs):
     else:
         con = await Connection.create()
     try:
-        result = (await main(con, **kwargs))
+        return await main(con, **kwargs)
     finally:
         del con
-
-    return result
 
 def run_client(main, **kwargs):
     """Starts an asynchronous session for ACSys clients.
@@ -827,9 +835,24 @@ object. It will also get passed `kwargs`.
 When 'main()' resolves, `run_client()` will return the value returned
 by `main()`.
 
+On Python 3.14 and later, this function is for synchronous scripts only.
+Inside a running event loop, use `await acsys.run_client_async(main, **kwargs)`.
+
     """
+    if sys.version_info >= (3, 14):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError(
+                'acsys.run_client() cannot run inside an active event loop; '
+                'use await acsys.run_client_async(main, **kwargs) instead.'
+            )
+        return asyncio.run(run_client_async(main, **kwargs))
+
     loop = asyncio.get_event_loop()
-    client_fut = asyncio.Task(__client_main(main, **kwargs))
+    client_fut = asyncio.Task(run_client_async(main, **kwargs))
     try:
         return loop.run_until_complete(client_fut)
     except:

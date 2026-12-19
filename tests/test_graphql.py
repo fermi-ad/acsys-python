@@ -1,5 +1,7 @@
 import asyncio
 import json
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -124,10 +126,12 @@ async def local_server(monkeypatch, handler, protocols=(PROTOCOL,)):
         yield
 
 
-def run_client(main, **kwargs):
+async def run_client(main, **kwargs):
     async def bounded(con, **kwargs):
         return await asyncio.wait_for(main(con, **kwargs), 3)
 
+    if sys.version_info >= (3, 14):
+        return await acsys.run_client_async(bounded, **kwargs)
     return acsys.run_client(bounded, **kwargs)
 
 
@@ -185,7 +189,7 @@ async def test_subscription(monkeypatch):
             return 'callback result'
 
     async with local_server(monkeypatch, handler):
-        assert run_client(main, tag=-7) == 'callback result'
+        assert await run_client(main, tag=-7) == 'callback result'
 
 
 @pytest.mark.asyncio
@@ -231,7 +235,7 @@ async def test_edit_restart_stop_and_context_close(monkeypatch):
         assert await completed.get()
 
     async with local_server(monkeypatch, handler):
-        run_client(main)
+        await run_client(main)
     assert seen == [0, 1, 2]
 
 
@@ -270,7 +274,7 @@ async def test_terminal_failure_closes_before_context_exit(monkeypatch, message,
                 await dpm.__anext__()
 
     async with local_server(monkeypatch, handler):
-        run_client(main)
+        await run_client(main)
 
 
 @pytest.mark.asyncio
@@ -295,7 +299,7 @@ async def test_reply_timeout_keeps_subscription_usable(monkeypatch):
                 break
 
     async with local_server(monkeypatch, handler):
-        run_client(main)
+        await run_client(main)
 
 
 @pytest.mark.asyncio
@@ -327,7 +331,7 @@ async def test_cancel_start_then_restart(monkeypatch):
             assert (await dpm.__anext__()).data == 42
 
     async with local_server(monkeypatch, handler):
-        run_client(main)
+        await run_client(main)
 
 
 @pytest.mark.asyncio
@@ -359,7 +363,7 @@ async def test_restart_wakes_reader_without_delivering_replacement_data(monkeypa
             assert (await dpm.__anext__()).data == 42
 
     async with local_server(monkeypatch, handler):
-        run_client(main)
+        await run_client(main)
 
 
 @pytest.mark.asyncio
@@ -380,7 +384,7 @@ async def test_missing_subprotocol_closes_socket(monkeypatch):
                 await dpm.__anext__()
 
     async with local_server(monkeypatch, handler, protocols=None):
-        run_client(main)
+        await run_client(main)
 
 
 @pytest.mark.asyncio
@@ -452,7 +456,7 @@ async def test_transport_disconnect_drains_readings_then_allows_restart(
                 (51, 20), (19, 21)]
 
     async with local_server(monkeypatch, handler):
-        run_client(main)
+        await run_client(main)
     assert (attempts, subscriptions) == (2, 2)
 
 
@@ -484,17 +488,34 @@ async def test_rejects_unsupported_options_without_connecting(monkeypatch):
                 await dpm.add_entries([(7, 'A'), (19, None)])
             assert dpm.get_entry(7) is None
 
-    run_client(main)
+    await run_client(main)
+
+
+@pytest.fixture
+def disconnected_graphql(monkeypatch):
+    client = pytest.importorskip('websockets.asyncio.client')
+
+    def no_connection(*args, **kwargs):
+        pytest.fail('Rejected historical requests must not attempt a connection')
+
+    monkeypatch.setattr(acsys.Connection, 'create', no_connection)
+    monkeypatch.setattr(client, 'connect', no_connection)
+    return SubscriptionConnection('ws://127.0.0.1:1/acsys/s')
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('drf', [
     'M:OUTTMP<-LOGGER:1700000000000:1700000001000',
+    'G:AMANDA@P,30000,TRUE<-LOGGER:1700000000000:1700000001000:MCR',
+    'G:AMANDA@P,30000,TRUE<-LOGGERSINGLE:1700000000000:1000:MCR',
+    'G:AMANDA@P,30000,TRUE<-LOGGERSINGLE:1700000000000:1000',
+    'G:AMANDA@P,30000,TRUE<-LOGGERDURATION:3600000:MCR',  # Wiki example.
+    'G:AMANDA@P,30000,TRUE<-LOGGERDURATION:3600000',
     'M:OUTTMP[0]@e,23 <-OTHER',
     'M:OUTTMP<',  # Rust strips at the first '<', even without a full suffix.
 ])
-async def test_rejects_source_drfs_during_registration(drf):
-    async with DPMContext(SubscriptionConnection('ws://127.0.0.1:1/acsys/s')) as dpm:
+async def test_rejects_source_drfs_during_registration(disconnected_graphql, drf):
+    async with DPMContext(disconnected_graphql) as dpm:
         await dpm.add_entry(7, 'M:OUTTMP@I')
         with pytest.raises(NotImplementedError, match='source'):
             await dpm.add_entry(7, drf)
@@ -505,6 +526,24 @@ async def test_rejects_source_drfs_during_registration(drf):
         assert dpm.get_entry(7) == 'M:OUTTMP@I'
         assert dpm.get_entry(19) is None
         assert dpm.get_entry(23) is None
+        assert [item async for item in dpm.replies(tmo=1)] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source', [
+    'LOGGER:1700000000000:1700000001000:MCR',
+    'LOGGERSINGLE:1700000000000:1000:MCR',
+    'LOGGERDURATION:3600000:MCR',  # Wiki example: dpm.start('LOGGERDURATION:3600000:MCR')
+])
+async def test_rejects_positional_history_source_at_start(disconnected_graphql, source):
+    async with DPMContext(disconnected_graphql) as dpm:
+        drf = 'G:AMANDA@P,30000,TRUE'
+        await dpm.add_entry(7, drf)
+        # The current start argument is a model, not a default source.
+        with pytest.raises(NotImplementedError, match='model'):
+            await dpm.start(source)
+        assert dpm.get_entry(7) == drf
+        assert [item async for item in dpm.replies(tmo=1)] == []
 
 
 @pytest.mark.asyncio
@@ -560,4 +599,124 @@ async def test_legacy_is_default(monkeypatch, url):
         return 'legacy'
 
     monkeypatch.setattr(acsys.Connection, 'create', create)
-    assert run_client(main) == 'legacy'
+    assert await run_client(main) == 'legacy'
+
+
+@pytest.fixture
+def fake_legacy_connection(monkeypatch):
+    monkeypatch.delenv('ACSYS_GRAPHQL_URL', raising=False)
+    connection = object()
+
+    async def create():
+        return connection
+
+    monkeypatch.setattr(acsys.Connection, 'create', create)
+    return connection
+
+
+def test_run_client_from_sync_code(fake_legacy_connection):
+    async def main(con, *, value):
+        assert con is fake_legacy_connection
+        assert asyncio.get_running_loop().is_running()
+        return value
+
+    assert acsys.run_client(main, value=42) == 42
+
+
+@pytest.mark.asyncio
+async def test_run_client_async_uses_callers_task(fake_legacy_connection):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+
+    async def main(con, *, value):
+        assert con is fake_legacy_connection
+        assert asyncio.get_running_loop() is loop
+        assert asyncio.current_task() is task
+        return value
+
+    assert await acsys.run_client_async(main, value=42) == 42
+
+
+@pytest.mark.asyncio
+async def test_run_client_async_propagates_cancellation(fake_legacy_connection):
+    started = asyncio.Event()
+    cleaned_up = asyncio.Event()
+
+    async def main(con):
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            cleaned_up.set()
+
+    task = asyncio.create_task(acsys.run_client_async(main))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert cleaned_up.is_set()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason='Older Python supports nested run_client')
+@pytest.mark.asyncio
+async def test_run_client_in_running_loop_points_to_async_api(monkeypatch):
+    async def unexpected(*args, **kwargs):
+        pytest.fail('run_client must reject the call before opening a connection or running main')
+
+    monkeypatch.delenv('ACSYS_GRAPHQL_URL', raising=False)
+    monkeypatch.setattr(acsys.Connection, 'create', unexpected)
+    with pytest.raises(RuntimeError, match=r'await acsys\.run_client_async\('):
+        acsys.run_client(unexpected)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason='Older Python still uses nest_asyncio')
+def test_import_on_314_does_not_patch_asyncio():
+    subprocess.run([sys.executable, '-c', '''
+import asyncio
+import sys
+
+run, task = asyncio.run, asyncio.Task
+import acsys
+
+assert asyncio.run is run
+assert asyncio.Task is task
+assert 'nest_asyncio' not in sys.modules
+'''], check=True, timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_acnet_stream_close_awaits_cancellation(monkeypatch):
+    class Protocol:
+        def pop_reqid(self, reqid):
+            return [(reqid, 'NODE', acsys.status.Status(0), b'reply', False)]
+
+        def add_handler(self, reqid, handler):
+            pass
+
+        def end(self):
+            pass
+
+    connection = acsys.Connection()
+    connection.protocol = Protocol()
+    cancelled = []
+
+    async def make_request(*args):
+        return 17
+
+    async def ack_request(reqid):
+        pass
+
+    async def cancel(reqid):
+        cancelled.append(reqid)
+
+    monkeypatch.setattr(connection, '_mk_req', make_request)
+    monkeypatch.setattr(connection, '_ack_request', ack_request)
+    monkeypatch.setattr(connection, '_cancel', cancel)
+    stream = connection.request_stream('TASK@NODE', b'request')
+    try:
+        assert await stream.__anext__() == ('NODE', b'reply')
+    finally:
+        await stream.aclose()
+    assert cancelled == [17]

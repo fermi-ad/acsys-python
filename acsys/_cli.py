@@ -10,6 +10,7 @@ from math import ceil
 import os
 import re
 import secrets
+import shutil
 import sys
 from time import time
 from urllib.parse import urlsplit
@@ -295,13 +296,16 @@ def _auth_status(config, store):
     return 0 if remaining > 0 else 1
 
 
+def _installed_version():
+    try:
+        return metadata.version("acsys")
+    except metadata.PackageNotFoundError:
+        return "unknown"
+
+
 class _VersionAction(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        try:
-            version = metadata.version("acsys")
-        except metadata.PackageNotFoundError:
-            version = "unknown"
-        print(f"acsys {version}")
+        print(f"acsys {_installed_version()}")
         parser.exit()
 
 
@@ -313,12 +317,42 @@ def _environment_type():
     return "system/other"
 
 
-def _doctor():
+def _canonical_path(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _doctor_environment():
+    print(f"Environment: {_environment_type()}")
+    print(f"Python executable: {sys.executable or 'unknown'}")
+    print(f"Active prefix: {sys.prefix}")
+    active = _canonical_path(sys.prefix)
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        inherited = os.getenv(name)
+        print(f"Inherited {name}: {inherited or 'not set'}")
+        if inherited and _canonical_path(inherited) != active:
+            print(f"  {name} differs from the active prefix (possibly inherited).")
+
+    path_python = shutil.which("python", path=os.environ.get("PATH", ""))
+    print(f"PATH python: {path_python or 'not found'}")
+    if path_python and sys.executable:
+        # Resolve directory aliases, but don't equate launchers from different
+        # environments just because their executable symlinks share a target.
+        if (
+            _canonical_path(os.path.dirname(path_python))
+            != _canonical_path(os.path.dirname(sys.executable))
+            or _canonical_path(path_python) != _canonical_path(sys.executable)
+        ):
+            print("  PATH python differs from the interpreter running ACSys.")
+    print("  Cannot infer shell aliases or functions; check with 'command -V python'.")
+
+
+def _doctor(args):
+    print(f"Installed: acsys {_installed_version()}")
     python_version = sys.version_info[:3]
     print("Python: " + ".".join(map(str, python_version)))
     if python_version < (3, 9, 21):
         print("  Use Python 3.9.21 or newer and recreate your environment.")
-    print(f"Environment: {_environment_type()}")
+    _doctor_environment()
 
     # Match run_client's opt-in without printing or validating the endpoint.
     graphql = bool(os.getenv("ACSYS_GRAPHQL_URL"))
@@ -338,8 +372,31 @@ def _doctor():
         else:
             print(f"{feature}: dependencies found")
 
-    print("Local checks only; dependency versions and services were not tested.")
-    return 0
+    print(
+        "Dependency imports and versions not tested; "
+        "try 'python -m pip check' with the reported interpreter."
+    )
+    print(
+        "Kerberos and device-setting permissions not tested; "
+        "use 'klist' to inspect local tickets."
+    )
+    auth_status = 0
+    if args.auth:
+        print("Local authentication:", flush=True)
+        auth_status = _auth_command("auth")
+    else:
+        print("OS keyring and local sign-in not checked; try 'acsys doctor --auth'.")
+    print("Server-side authentication and authorization are not verified by doctor.")
+
+    if args.network or args.read is not None:
+        from ._probe import probe
+
+        print("Checking GraphQL only; ACNET connectivity is not tested.", flush=True)
+        return probe(args.read)
+
+    print("Network not tested (ACNET or GraphQL). For GraphQL, explicitly set ACSYS_GRAPHQL_URL")
+    print("and run 'acsys doctor --network' or 'acsys doctor --read DRF'.")
+    return auth_status
 
 
 def main(argv=None):
@@ -354,7 +411,18 @@ def main(argv=None):
         help="Show the installed ACSys version and exit",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("doctor", help="Check the local ACSys environment")
+    doctor = commands.add_parser("doctor", help="Check the local ACSys environment")
+    doctor.add_argument("--auth", action="store_true", help="Check local sign-in status")
+    doctor.add_argument(
+        "--network",
+        action="store_true",
+        help="Probe the GraphQL endpoint explicitly set in ACSYS_GRAPHQL_URL",
+    )
+    doctor.add_argument(
+        "--read",
+        metavar="DRF",
+        help="Probe a GraphQL device read (implies --network)",
+    )
     commands.add_parser("login", help="Sign in using the system browser")
     commands.add_parser("logout", help="Remove the local access token")
     auth = commands.add_parser("auth", help="Inspect local authentication")
@@ -363,17 +431,21 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     if args.command == "doctor":
-        return _doctor()
+        return _doctor(args)
+    return _auth_command(args.command)
+
+
+def _auth_command(command):
     try:
         config = ClientConfig.from_environment()
-        fixed_redirect = args.command == "login" and _fixed_redirect_from_environment()
+        fixed_redirect = command == "login" and _fixed_redirect_from_environment()
         store = AccessStore(config)
-        if args.command == "login":
+        if command == "login":
             # Check the store before starting a browser flow.
             store.read()
             store.write(*_authorize(config, fixed_redirect=fixed_redirect))
             print("Signed in locally.")
-        elif args.command == "logout":
+        elif command == "logout":
             store.delete()
             print("Signed out locally. Browser SSO and issued tokens are not revoked.")
         else:

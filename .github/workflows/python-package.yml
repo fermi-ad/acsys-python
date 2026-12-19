@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         os: ["ubuntu-latest"]
         include:
           # 3.9.21 is the AlmaLinux 9.6 minimum; setup-python provides it on Ubuntu 24.04.
@@ -22,6 +22,7 @@ jobs:
             os: "ubuntu-24.04"
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v5
@@ -44,10 +45,11 @@ jobs:
         # Fail before pytest can skip tests for missing optional dependencies.
         python -c 'import authlib, keyring, requests, websockets.asyncio.server, websockets.asyncio.client, websockets.exceptions'
         NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 \
-          python -m pytest tests
+          timeout -k 5s 120s python -m pytest -vv -o faulthandler_timeout=30 tests
 
   wheel-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
     - uses: actions/checkout@v5
@@ -70,7 +72,7 @@ jobs:
         # Copy tracked tests and their demo fixture, without the package source.
         git ls-files -z -- tests | tar --null -T - -cf - | tar -xf - -C "$smoke_dir"
         mkdir "$smoke_dir/examples"
-        cp examples/_settings_demo.py "$smoke_dir/examples/"
+        cp examples/_settings_demo.py examples/history_check.py "$smoke_dir/examples/"
         cd "$smoke_dir"
         unset PYTHONPATH PYTHONHOME
         python -I -m venv venv
@@ -103,4 +105,4 @@ jobs:
 
         # The tracked suite uses mocks and loopback servers, not live services.
         NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 \
-          "$python" -I -m pytest --import-mode=importlib tests
+          timeout -k 5s 120s "$python" -I -m pytest -vv -o faulthandler_timeout=30 --import-mode=importlib tests
