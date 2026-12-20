@@ -1,7 +1,4 @@
-# Only ship reviewed test modules, even when building from a developer checkout.
-prune tests
-include tests/test_epics.py tests/test_graphql.py tests/test_history.py
-include tests/test_legacy.py tests/test_login.py tests/test_probe.py
-include tests/test_settings.py tests/test_site_acceptance.py
+recursive-include tests *.py
+prune tests/local
 # These source-only fixtures are imported by the offline suite, not installed.
 include examples/_settings_demo.py examples/history_check.py examples/site_acceptance.py

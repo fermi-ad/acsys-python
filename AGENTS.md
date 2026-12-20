@@ -3,7 +3,7 @@
 Use this guide when modifying this repository. For an application that imports `acsys`, use [the application guide](docs/applications/AGENTS.md) instead.
 
 1. Identify the behavior the caller observes. Check [the compatibility table](docs/migration.md) before changing a public method. Record the old behavior, the new behavior and the reason when they differ.
-2. Reproduce the case offline. Add a failing test with a mock or loopback server. Confirm `git check-ignore tests/test_name.py` does not match your actual test path. The repository ignores some local tests.
+2. Reproduce the case offline with a mock or loopback server in `tests/test_feature.py`. New Python test modules need no allowlist changes. Keep workstation-only checks in `tests/local/`, outside Git, default pytest discovery and source distributions. See [test conventions](README.md#adding-tests).
 3. Edit the owning module. Keep application examples in `examples/`, not the installed `acsys/` package. Preserve unrelated work. Do not put internal repository links, credentials or individual workstation configuration in public fixtures or docs.
 4. Run the focused tests, then the full offline suite with a deadline. From the checkout on Linux:
 

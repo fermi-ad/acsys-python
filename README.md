@@ -261,12 +261,17 @@ git push --tags
 
 To get started with development, simply follow the "Building and Distributing" section. The `pip install -e ".[dev]"` command will set up your virtual environment so that any changes you make to the source code will be immediately reflected in your `venv`.
 
+### Adding tests
+
+Create `tests/test_feature.py`, run `python -m pytest tests/test_feature.py`, and commit it with the change. Python tests are discovered and packaged automatically. No edits to `.gitignore` or `MANIFEST.in` are needed for new test modules. CI compares the tests in the source distribution with `git ls-files tests` and runs them against both installation formats. Include any new non-Python fixtures in the source distribution too.
+
+Keep workstation-only checks under `tests/local/`. Git, default pytest discovery and source distributions exclude that directory. Run a local test explicitly with `python -m pytest tests/local/test_example.py`. Git exclusions alone do not prevent packaging, so build release artifacts from a clean checkout.
+
 ### Running tests offline
 
 The GraphQL tests use a loopback WebSocket server and mock the legacy ACNET
 connection. They do not require a live GraphQL endpoint, ACNET access, or the
-`settings` extra. Install both the `test` extra (pytest and pytest-asyncio) and
-the `graphql` extra (websockets); otherwise the WebSocket tests can be skipped.
+`settings` extra. Install the `test`, `graphql` and `login` extras to match CI and avoid skipping optional dependency tests.
 
 From the checkout root, use an installed Python 3.9.21 or newer and a local
 wheelhouse prepared in advance. Set `WHEELHOUSE` to its absolute path. It must
@@ -281,7 +286,7 @@ With **uv** (already installed):
 ```bash
 uv venv --offline --no-python-downloads --python "$(command -v python3)" .venv
 uv pip install --offline --no-index --find-links "$WHEELHOUSE" \
-  --python .venv/bin/python -e '.[test,graphql]'
+  --python .venv/bin/python -e '.[test,graphql,login]'
 ```
 
 Or with **venv and pip**:
@@ -289,7 +294,7 @@ Or with **venv and pip**:
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip --disable-pip-version-check install --no-index \
-  --find-links "$WHEELHOUSE" -e '.[test,graphql]'
+  --find-links "$WHEELHOUSE" -e '.[test,graphql,login]'
 ```
 
 Run the suite the same way in either environment:
