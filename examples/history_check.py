@@ -99,13 +99,13 @@ async def _subscribe(ws, start, end):
 async def read_history(endpoint):
     """Return validated (epoch seconds, scalar) pairs only after server completion."""
     dial_options = _validate_endpoint(endpoint)
-    connect = _connector()  # Explicit endpoint only; reject redirects and bypass proxies.
+    connect = _connector()  # Reject redirects; share doctor's endpoint and proxy rules.
     end = int(time()) - 300
     start = end - 120
 
     async def run():
         async with connect(
-            endpoint, subprotocols=[_PROTOCOL], proxy=None, logger=_WIRE_LOG,
+            endpoint, subprotocols=[_PROTOCOL], logger=_WIRE_LOG,
             open_timeout=READ_TIMEOUT, close_timeout=1, ping_interval=None,
             max_size=64 * 1024, **dial_options,
         ) as ws:

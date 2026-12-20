@@ -41,15 +41,22 @@ def _validate_endpoint(endpoint):
     if (url.scheme not in ('ws', 'wss') or not _AUTHORITY.fullmatch(url.netloc)
             or url.port == 0):
         raise ValueError
-    if url.netloc.startswith('['):
-        ipaddress.IPv6Address(url.hostname)
+    hostname = url.hostname
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        if url.netloc.startswith('['):
+            raise
+        address = None
+
+    if hostname == 'localhost' and url.scheme == 'ws':
+        # Don't depend on DNS or hosts-file configuration for cleartext.
+        return {'host': '127.0.0.1', 'proxy': None}
+    if hostname == 'localhost' or (address is not None and address.is_loopback):
+        return {'proxy': None}
     if url.scheme == 'ws':
-        if url.hostname == 'localhost':
-            # Don't depend on DNS or hosts-file configuration for cleartext.
-            return {'host': '127.0.0.1'}
-        if not ipaddress.ip_address(url.hostname).is_loopback:
-            raise ValueError
-    return {}
+        raise ValueError
+    return {}  # Let websockets resolve the system proxy for remote wss.
 
 
 def _connector():
@@ -63,13 +70,13 @@ def _connector():
     if __version__.split('.')[0] != '15' or not callable(getattr(connect, 'process_redirect', None)):
         raise _ProbeError('This check requires websockets 15 to block redirects.')
 
-    class DirectConnect(connect):
+    class NoRedirectConnect(connect):
         def process_redirect(self, exc):
             if isinstance(exc, InvalidStatus) and 300 <= exc.response.status_code < 400:
                 return _ProbeError('WebSocket redirects are not allowed.')
             return exc  # Only a returned URI would cause another connection.
 
-    return DirectConnect
+    return NoRedirectConnect
 
 
 @asynccontextmanager
@@ -77,7 +84,7 @@ async def _session(con, connect, dial_options):
     loop = asyncio.get_running_loop()
     close_deadline = loop.time() + _TIMEOUT + _CLOSE_TIMEOUT
     dial = connect(
-        con.endpoint, subprotocols=[_PROTOCOL], proxy=None, logger=_WIRE_LOG,
+        con.endpoint, subprotocols=[_PROTOCOL], logger=_WIRE_LOG,
         open_timeout=_TIMEOUT, close_timeout=_CLOSE_TIMEOUT, ping_interval=None,
         **dial_options,
     )

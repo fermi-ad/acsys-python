@@ -80,6 +80,12 @@ reading, then closes the subscription. It fails if the first reply is a device
 status or the check times out before a reply arrives. Prefer an immediate
 request (`@I`) for this check.
 
+Use `wss://` for remote endpoints. Doctor uses the same default system proxy
+resolution as the GraphQL client, including `no_proxy` exclusions. It always
+bypasses proxies for `localhost` and loopback IPs, the only endpoints allowed
+with cleartext `ws://`. The checks do not follow redirects or retry a failed
+connection.
+
 Neither network test uses the local ACSys sign-in token or verifies that token
 with the server. A successful read does not establish support for other DRFs
 or permission to change device settings. When either network option is used,

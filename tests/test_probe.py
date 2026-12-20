@@ -63,6 +63,40 @@ def test_unsupported_websockets_version_fails_closed(monkeypatch, capsys):
     assert 'requires websockets 15 to block redirects' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize('endpoint,proxy,expected_dial', [
+    ('wss://example.invalid/probe', 'http://proxy.invalid:8080', ('proxy.invalid', 8080)),
+    ('wss://example.invalid/probe', None, ('example.invalid', 443)),
+    ('wss://localhost/probe', None, ('localhost', 443)),
+    ('wss://127.0.0.2/probe', None, ('127.0.0.2', 443)),
+    ('wss://[::1]/probe', None, ('::1', 443)),
+    ('ws://localhost/probe', None, ('127.0.0.1', 80)),
+    ('ws://127.0.0.1/probe', None, ('127.0.0.1', 80)),
+    ('ws://[::1]/probe', None, ('::1', 80)),
+])
+def test_proxy_routing(monkeypatch, capsys, endpoint, proxy, expected_dial):
+    client = pytest.importorskip('websockets.asyncio.client')
+    lookups = []
+    dials = []
+
+    def get_proxy(uri):
+        lookups.append(uri.host)
+        return proxy
+
+    async def dial(self, factory, host, port, **kwargs):
+        dials.append((host, port))
+        raise OSError(PRIVATE)
+
+    monkeypatch.setattr(client, 'get_proxy', get_proxy)
+    monkeypatch.setattr(asyncio.BaseEventLoop, 'create_connection', dial)
+    monkeypatch.setenv('ACSYS_GRAPHQL_URL', endpoint)
+    assert _probe.probe() == 1
+    assert lookups == (['example.invalid'] if 'example.invalid' in endpoint else [])
+    assert dials == [expected_dial]
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == 'acsys: GraphQL check failed.\n'
+
+
 async def initialize(ws):
     assert ws.subprotocol == PROTOCOL
     assert 'Authorization' not in ws.request.headers

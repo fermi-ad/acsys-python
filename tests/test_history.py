@@ -127,6 +127,36 @@ async def test_transport_close_without_completion_is_not_empty(history, serve_hi
         await serve_history(history, disconnect=True)
 
 
+@pytest.mark.parametrize('endpoint,lookups_expected,dial_expected', [
+    ('wss://example.invalid/acsys/s', ['example.invalid'], ('proxy.invalid', 8080)),
+    ('wss://localhost/acsys/s', [], ('localhost', 443)),
+    ('wss://127.0.0.1/acsys/s', [], ('127.0.0.1', 443)),
+    ('wss://[::1]/acsys/s', [], ('::1', 443)),
+    ('ws://localhost/acsys/s', [], ('127.0.0.1', 80)),
+])
+def test_cli_proxy_routing(history, monkeypatch, capsys, endpoint, lookups_expected, dial_expected):
+    client = pytest.importorskip('websockets.asyncio.client')
+    lookups = []
+    dials = []
+
+    def get_proxy(uri):
+        lookups.append(uri.host)
+        return 'http://proxy.invalid:8080'
+
+    async def dial(self, factory, host, port, **kwargs):
+        dials.append((host, port))
+        raise OSError('private transport details')
+
+    monkeypatch.setattr(client, 'get_proxy', get_proxy)
+    monkeypatch.setattr(asyncio.BaseEventLoop, 'create_connection', dial)
+    assert history.main(['--endpoint', endpoint]) == 1
+    assert lookups == lookups_expected
+    assert dials == [dial_expected]
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == 'History check failed before completion (OSError).\n'
+
+
 @pytest.mark.parametrize('outcome,code,text', [
     ([], 0, 'empty interval'),
     ([(START, 12.5)], 0, f'timestamp={START} value=12.5\nHistory complete: 1 sample(s).'),

@@ -64,7 +64,10 @@ minutes before the local clock, rounded down to whole UTC epoch seconds,
 and sends both `startTime` and `endTime` as GraphQL variables. The time margin
 assumes the endpoint's clock is reasonably synchronized. The example requires
 `--endpoint` and does not use a default endpoint, redirects, retries, or a
-live fallback. Use `wss://` except for `ws://` loopback fixtures.
+live fallback. For remote `wss://` endpoints, the check uses the GraphQL
+client's default system proxy resolution, including `no_proxy` exclusions.
+It always bypasses proxies for `localhost` and loopback IPs, the only endpoints
+allowed with cleartext `ws://`.
 
 Only finite scalar samples with strictly increasing timestamps inside the
 inclusive interval are accepted, up to 16 samples. A GraphQL `complete`
@@ -75,11 +78,12 @@ premature transport close is a failure (exit 1); a timeout exits 124 (10-second
 operation deadline, 15-second process backstop). No partial readings are
 printed on failure.
 
-Run the offline contract tests with `python -m pytest tests/test_history.py`
+Run the offline contract tests with `timeout -k 5s 120s python -m pytest tests/test_history.py`
 (with the `test` and `graphql` extras). They use a synthetic loopback
-WebSocket server, not a deployed API. They verify the example's client-side
-contract, not actual archive availability, server-side routing or sampling,
-legacy source parity, or historical support in the Python DPM adapter.
+WebSocket server and mock proxy resolution and dialing, not a deployed API.
+They verify the example's client-side contract, not actual archive
+availability, server-side routing or sampling, legacy source parity, or
+historical support in the Python DPM adapter.
 
 ## Verification plan for broader archive support
 
