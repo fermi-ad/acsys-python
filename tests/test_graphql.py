@@ -335,6 +335,66 @@ async def test_cancel_start_then_restart(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_repeated_subscription_bursts_and_cancellation(monkeypatch):
+    cycles, frames, batch_size = 6, 8, 4
+    tags = (51, -7)
+    drfs = ['A', 'B']
+    waiting = asyncio.Queue()
+    closed = asyncio.Queue()
+    connections = []
+
+    async def handler(ws):
+        cycle = len(connections)
+        connections.append(cycle)
+        op = await subscribe(ws, drfs)
+        for frame in range(frames):
+            base = (cycle * frames + frame) * batch_size
+            await send_readings(ws, op, frame % len(tags), *(
+                ('Scalar', 'scalarValue', base + sample) for sample in range(batch_size)
+            ))
+        # The pull-based reader can only answer this after draining the burst
+        # and requesting another item. No further readings are sent.
+        await ws.send(json.dumps({'type': 'ping', 'payload': {'cycle': cycle}}))
+        assert json.loads(await ws.recv()) == {'type': 'pong', 'payload': {'cycle': cycle}}
+        waiting.put_nowait(cycle)
+        complete = json.loads(await ws.recv())
+        await ws.wait_closed()
+        closed.put_nowait((cycle, complete, op, ws.close_code))
+
+    async def consume(con, cycle):
+        async with DPMContext(con) as dpm:
+            await dpm.add_entries(zip(tags, drfs))
+            await dpm.start()
+            for frame in range(frames):
+                for sample in range(batch_size):
+                    item = await dpm.__anext__()
+                    value = (cycle * frames + frame) * batch_size + sample
+                    assert (item.tag, item.data) == (tags[frame % len(tags)], value)
+            unexpected = await dpm.__anext__()
+            pytest.fail(f'Unexpected reading after burst: {unexpected!r}')
+
+    async def main(con):
+        for cycle in range(cycles):
+            consumer = asyncio.create_task(consume(con, cycle))
+            try:
+                assert await waiting.get() == cycle
+            finally:
+                consumer.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await consumer
+            # Verify client-initiated cleanup before starting a replacement
+            # connection or letting the server context close the socket.
+            ended, complete, op, code = await closed.get()
+            assert ended == cycle
+            assert complete == {'type': 'complete', 'id': op}
+            assert code == 1000
+
+    async with local_server(monkeypatch, handler):
+        await run_client(main)
+    assert connections == list(range(cycles))
+
+
+@pytest.mark.asyncio
 async def test_restart_wakes_reader_without_delivering_replacement_data(monkeypatch):
     reading = asyncio.Event()
     initialized = False
