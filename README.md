@@ -231,6 +231,8 @@ The above will generate "built distributions" as well as the source distribution
 
 ## Releasing a New Version
 
+**Stop before tagging or deploying the GraphQL preview.** Complete the [candidate acceptance gates](docs/preview-acceptance.md) and obtain explicit release and distribution approval first. Passing CI or opening a draft PR does not authorize publication. Build from a clean checkout and verify the exact artifacts intended for distribution.
+
 ### Set the new version
 
 Ensure all your changes are committed to Git. Create a new Git tag for the version you are releasing. The tag name should follow the semver format `vX.Y.Z`.

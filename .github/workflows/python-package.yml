@@ -69,10 +69,12 @@ jobs:
         python -I -m pip install build
         python -I -m build --sdist --wheel --outdir "$smoke_dir/dist"
 
-        # Copy tracked tests and their demo fixture, without the package source.
-        git ls-files -z -- tests | tar --null -T - -cf - | tar -xf - -C "$smoke_dir"
-        mkdir "$smoke_dir/examples"
-        cp examples/_settings_demo.py examples/history_check.py examples/site_acceptance.py "$smoke_dir/examples/"
+        # Use the sdist's tests and fixtures, not a copy from the checkout.
+        mkdir "$smoke_dir/source"
+        tar -xzf "$smoke_dir"/dist/*.tar.gz --strip-components=1 -C "$smoke_dir/source"
+        mv "$smoke_dir/source/tests" "$smoke_dir/source/examples" "$smoke_dir/"
+        git ls-files tests | sort > "$smoke_dir/expected-tests"
+        (cd "$smoke_dir" && find tests -type f | sort) | diff -u "$smoke_dir/expected-tests" -
         cd "$smoke_dir"
         unset PYTHONPATH PYTHONHOME
         python -I -m venv venv
@@ -104,5 +106,13 @@ jobs:
         ./venv/bin/acsys doctor
 
         # The tracked suite uses mocks and loopback servers, not live services.
+        NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 \
+          timeout -k 5s 120s "$python" -I -m pytest -vv -o faulthandler_timeout=30 --import-mode=importlib tests
+
+        # Rebuild from the original tarball outside Git, then rerun against that install.
+        version=$(./venv/bin/acsys --version)
+        "$python" -I -m pip install --force-reinstall --no-deps --no-cache-dir dist/*.tar.gz
+        test "$(./venv/bin/acsys --version)" = "$version"
+        "$python" -I -m pip check
         NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 \
           timeout -k 5s 120s "$python" -I -m pytest -vv -o faulthandler_timeout=30 --import-mode=importlib tests
