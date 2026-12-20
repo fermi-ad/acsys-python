@@ -144,6 +144,7 @@ acsys.tgz
 !/tests/test_epics.py
 !/tests/test_graphql.py
 !/tests/test_history.py
+!/tests/test_legacy.py
 !/tests/test_login.py
 !/tests/test_probe.py
 !/tests/test_settings.py

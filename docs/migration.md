@@ -44,6 +44,27 @@ Exit the GraphQL context, then unset `ACSYS_GRAPHQL_URL` (or set it to an empty
 string) and rerun **your client** with its legacy configuration. If you kept a
 separate legacy environment, use it again. There is no automatic fallback.
 
+## Corrections to the legacy default
+
+| Before | Now | Why |
+| --- | --- | --- |
+| `get_entry(tag)` discarded the lookup result. | Returns the registered DRF, or `None` if absent. | Callers can inspect registration. |
+| An invalid DRF error displayed a literal `{drf}`. | The message includes the rejected value. | Identify the invalid batch entry. |
+| `ItemData` instances shared default metadata. | Each omitted metadata argument gets its own dictionary. | A change to one reading cannot alter another. |
+| Preferred status properties internally used deprecated names. | Snake-case checks avoid those warnings. | Deprecations should identify caller usage. |
+| Reconnect could skip awaiting settings and block on the list lock during restart. | Await settings and restart outside the held lock. | Restore the active acquisition without a deadlock. |
+
+## Legacy settings on reconnect
+
+Previously, legacy DPM tried to re-enable settings without the original role
+and could leave `can_set` true if reopening or reauthorization failed. It now
+clears that flag before reopening the list and, if settings were enabled,
+reauthorizes with the role from the last successful `enable_settings` call.
+Authorization is specific to the new list: `can_set` remains false if
+reauthorization fails and is cleared if restoring acquisition fails.
+Reconnect does not replay writes; a lost settings reply does not tell you
+whether the original write took effect.
+
 ## Optional login and experimental demos
 
 The optional [`login` extra and local sign-in CLI](login.md) are separate from

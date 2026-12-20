@@ -301,6 +301,8 @@ running, the list will be empty.
 
 
 class DPM:
+    _settings_role = None
+
     def __init__(self, con, node):
         # These properties can be accessed without owning '_state_sem'
         # because they're either constant or they're not manipulated
@@ -418,15 +420,26 @@ This method is the preferred way to iterate over DPM replies.
 
     async def _restore_state(self):
         async with self._state_sem as lock:
+            restore_settings, role = self.can_set, self._settings_role
+            # Authorization belongs to the old list, not the replacement.
+            self.can_set = False
             await self._connect(lock)
             self._qrpy = []
         # Both public operations acquire the state semaphore themselves.
-        if self.can_set:
-            await self.enable_settings()
-        async with self._state_sem as lock:
-            await self._add_entries(lock, list(self._dev_list.items()))
-        if self.active:
-            await self.start(self.model)
+        if restore_settings:
+            if role is None:
+                await self.enable_settings()
+            else:
+                await self.enable_settings(role)
+        try:
+            async with self._state_sem as lock:
+                await self._add_entries(lock, list(self._dev_list.items()))
+            if self.active:
+                await self.start(self.model)
+        except (Exception, asyncio.CancelledError):
+            async with self._state_sem:
+                self.can_set = False
+            raise
 
     async def _find_dpm(self):
         dpm = await find_dpm(self.con, node=self.desired_node)
@@ -471,7 +484,7 @@ This method is the preferred way to iterate over DPM replies.
                                               proto=acsys.dpm.dpm_protocol)
         sts = acsys.status.Status(msg.status)
 
-        if not sts.isFatal:
+        if not sts.is_fatal:
             return msg
 
         raise sts
@@ -808,6 +821,7 @@ the role.
                     msg.MIC = ctx.get_signature(msg.message)
 
                     await self._request(msg)
+                    self._settings_role = role
                     self.can_set = True
                     _log.info('DPM(id: %d) settings enabled', self.list_id)
             finally:
