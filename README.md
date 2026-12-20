@@ -7,6 +7,7 @@
 - **Switch an existing client:** see the [legacy-to-GraphQL migration guide](docs/migration.md) for API compatibility, feature gaps, and rollback.
 
 - **Use a coding assistant:** [application instructions](docs/applications/AGENTS.md) are copyable into a client project. [Contributor instructions](AGENTS.md) apply to this repository.
+- **Evaluate a candidate:** [release criteria and site-only validation](docs/preview-acceptance.md). See the [proposed history API](docs/history-api-proposal.md) for post-preview design.
 - **Check preview coverage:** [application survey](docs/application-survey.md), [historical data](docs/history.md), and [EPICS fixtures](docs/epics.md).
 
 - **Choose Python:** see the [Python support plan](docs/python-support.md) for tested versions, enterprise Linux exceptions and migration guidance.

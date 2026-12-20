@@ -147,5 +147,6 @@ acsys.tgz
 !/tests/test_login.py
 !/tests/test_probe.py
 !/tests/test_settings.py
+!/tests/test_site_acceptance.py
 .python-version
 .vscode

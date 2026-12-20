@@ -72,7 +72,7 @@ jobs:
         # Copy tracked tests and their demo fixture, without the package source.
         git ls-files -z -- tests | tar --null -T - -cf - | tar -xf - -C "$smoke_dir"
         mkdir "$smoke_dir/examples"
-        cp examples/_settings_demo.py examples/history_check.py "$smoke_dir/examples/"
+        cp examples/_settings_demo.py examples/history_check.py examples/site_acceptance.py "$smoke_dir/examples/"
         cd "$smoke_dir"
         unset PYTHONPATH PYTHONHOME
         python -I -m venv venv
