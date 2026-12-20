@@ -2,6 +2,8 @@
 
 The release decision is about installing the Python client and opting into **read-only live DPM acquisition**. ACNET stays the default. Passing these checks is not approval to remove ACNET, publish a package or enable settings.
 
+See the [proposed release notes](preview-release-notes.md) for changes and rollback.
+
 ## Required evidence for one candidate
 
 Record the Git SHA and SHA-256 of the wheel under review. Treat a rebuilt wheel as a new artifact. Keep pending or failed results visible. Do not substitute a successful check of a different build.

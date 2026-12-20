@@ -61,7 +61,7 @@ and could leave `can_set` true if reopening or reauthorization failed. It now
 clears that flag before reopening the list and, if settings were enabled,
 reauthorizes with the role from the last successful `enable_settings` call.
 Authorization is specific to the new list: `can_set` remains false if
-reauthorization fails and is cleared if restoring acquisition fails.
+reauthorization fails and is cleared if re-registering or starting raises an exception. During reconnect, settings can be temporarily unavailable. A per-entry registration failure returned by DPM does not raise here: a tag can stop reporting even when the list restarts. Check for missing tags with a deadline. After a failed reconnect, exit the context instead of continuing to iterate on a partially restored list.
 Reconnect does not replay writes; a lost settings reply does not tell you
 whether the original write took effect.
 
