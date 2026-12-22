@@ -195,6 +195,12 @@ class __AcnetdProtocol(asyncio.Protocol):
         self._rpy_queue = rest
         return items
 
+    def _deliver_ack(self, message):
+        # Consume exactly one FIFO slot, even if its caller was cancelled.
+        waiter = self.qCmd.get_nowait()
+        if not waiter.done():
+            waiter.set_result(message)
+
     def data_received(self, data):
 
         # Append to buffer and determine if enough data has arrived.
@@ -211,7 +217,7 @@ class __AcnetdProtocol(asyncio.Protocol):
             # ACK.
 
             if pkt_type == 2:
-                self.qCmd.get_nowait().set_result(bytes(pkt))
+                self._deliver_ack(bytes(pkt))
 
             # Type 3 packets are ACSys reply traffic.
 
@@ -277,7 +283,7 @@ class __AcnetdProtocol(asyncio.Protocol):
 
         msg = b'\x00\x00\x00\x00\xde\x01'
         while not self.qCmd.empty():
-            self.qCmd.get_nowait().set_result(msg)
+            self._deliver_ack(msg)
 
     def error_received(self, exc):
         _log.error('ACSys socket error', exc_info=True)
@@ -665,6 +671,8 @@ isn't an integer, ValueError is raised.
             # reply message is set as the result.
 
             def reply_handler(reply, _):
+                if rpy_fut.done():
+                    return
                 try:
                     rpy_fut.set_result(process_reply(reply))
                 except Exception as e:

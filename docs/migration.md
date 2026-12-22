@@ -52,7 +52,7 @@ separate legacy environment, use it again. There is no automatic fallback.
 | An invalid DRF error displayed a literal `{drf}`. | The message includes the rejected value. | Identify the invalid batch entry. |
 | `ItemData` instances shared default metadata. | Each omitted metadata argument gets its own dictionary. | A change to one reading cannot alter another. |
 | Preferred status properties internally used deprecated names. | Snake-case checks avoid those warnings. | Deprecations should identify caller usage. |
-| Reconnect could skip awaiting settings and block on the list lock during restart. | Await settings and restart outside the held lock. | Restore the active acquisition without a deadlock. |
+| Reconnect could skip awaiting settings or deadlock on restart. Taking the lock separately for each step then let concurrent operations use a partially restored list. | Reopen, reauthorize, re-register and restart under one lock, without calling methods that would take it again. | Keep list changes and settings requests from interleaving with restoration. |
 
 ## Legacy settings on reconnect
 
@@ -60,8 +60,16 @@ Previously, legacy DPM tried to re-enable settings without the original role
 and could leave `can_set` true if reopening or reauthorization failed. It now
 clears that flag before reopening the list and, if settings were enabled,
 reauthorizes with the role from the last successful `enable_settings` call.
-Authorization is specific to the new list: `can_set` remains false if
-reauthorization fails and is cleared if re-registering or starting raises an exception. During reconnect, settings can be temporarily unavailable. A per-entry registration failure returned by DPM does not raise here: a tag can stop reporting even when the list restarts. Check for missing tags with a deadline. After a failed reconnect, exit the context instead of continuing to iterate on a partially restored list.
+Authorization is specific to the new list. Concurrent list changes and settings
+requests wait for restoration to release the lock. Settings authorization is
+published only after restoration completes, so a queued `apply_settings` call
+is rejected if restoration raises or is cancelled. On interruption, in-flight
+registration tasks are cancelled before the lock is released, without waiting
+for replies. Cancellation does not establish whether DPM applied a request
+already sent. A per-entry registration failure returned by DPM still does not
+fail restoration: a tag can stop reporting even when the list restarts. Check
+for missing tags with a deadline. After an interrupted reconnect, exit the
+context instead of continuing to iterate on a partially restored list.
 Reconnect does not replay writes; a lost settings reply does not tell you
 whether the original write took effect.
 

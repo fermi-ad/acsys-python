@@ -419,27 +419,20 @@ This method is the preferred way to iterate over DPM replies.
             yield ii
 
     async def _restore_state(self):
-        async with self._state_sem as lock:
-            restore_settings, role = self.can_set, self._settings_role
-            # Authorization belongs to the old list, not the replacement.
+        # The helpers below assume the caller holds the semaphore and do not
+        # acquire it again. Do not expose the replacement list between steps.
+        async with self._state_sem:
+            restore_settings = self.can_set
+            # Publish authorization only once the replacement list is ready.
             self.can_set = False
-            await self._connect(lock)
+            await self._connect()
             self._qrpy = []
-        # Both public operations acquire the state semaphore themselves.
-        if restore_settings:
-            if role is None:
-                await self.enable_settings()
-            else:
-                await self.enable_settings(role)
-        try:
-            async with self._state_sem as lock:
-                await self._add_entries(lock, list(self._dev_list.items()))
+            if restore_settings:
+                await self._enable_settings(self._settings_role)
+            await self._add_entries(list(self._dev_list.items()))
             if self.active:
-                await self.start(self.model)
-        except (Exception, asyncio.CancelledError):
-            async with self._state_sem:
-                self.can_set = False
-            raise
+                await self._start()
+            self.can_set = restore_settings
 
     async def _find_dpm(self):
         dpm = await find_dpm(self.con, node=self.desired_node)
@@ -451,7 +444,7 @@ This method is the preferred way to iterate over DPM replies.
         else:
             self.dpm_task = None
 
-    async def _connect(self, lock):
+    async def _connect(self):
         await self._find_dpm()
 
         # Send an OPEN LIST request to the DPM.
@@ -470,9 +463,9 @@ This method is the preferred way to iterate over DPM replies.
         self.gen = gen
         self.dpm_cancel = dpm_cancel
         self.list_id = msg.list_id
-        await self._add_to_list(lock, 0, f'#USER:{getpass.getuser()}')
-        await self._add_to_list(lock, 0, f'#PID:{os.getpid()}')
-        await self._add_to_list(lock, 0, '#TYPE:Python3')
+        await self._add_to_list(0, f'#USER:{getpass.getuser()}')
+        await self._add_to_list(0, f'#PID:{os.getpid()}')
+        await self._add_to_list(0, '#TYPE:Python3')
 
     def get_entry(self, tag):
         """Returns the DRF string associated with the 'tag'.
@@ -508,7 +501,7 @@ list, either '.stop()' or '.start()' needs to be called.
 
             self._dev_list = {}
 
-    async def _add_to_list(self, lock, tag, drf):
+    async def _add_to_list(self, tag, drf):
         msg = AddToList_request()
 
         msg.list_id = self.list_id
@@ -557,8 +550,8 @@ is non-deterministic.
 
         if isinstance(tag, int):
             if isinstance(drf, str):
-                async with self._state_sem as lock:
-                    await self._add_to_list(lock, tag, drf)
+                async with self._state_sem:
+                    await self._add_to_list(tag, drf)
             else:
                 raise ValueError('drf must be a string')
         else:
@@ -567,10 +560,10 @@ is non-deterministic.
     # Private method which sends, concurrently, a list of DRF entries
     # to DPM.
 
-    async def _add_entries(self, lock, entries):
+    async def _add_entries(self, entries):
         async def xact(tag, drf):
             try:
-                await self._add_to_list(lock, tag, drf)
+                await self._add_to_list(tag, drf)
                 return []
             except acsys.status.Status as e:
                 return [(tag, e)]
@@ -592,8 +585,18 @@ is non-deterministic.
             # Run all the coroutines at the same time and append the
             # results to the total result.
 
-            for ii in asyncio.as_completed(batch):
-                result += await ii
+            try:
+                for ii in asyncio.as_completed(batch):
+                    result += await ii
+            except BaseException:
+                # Don't wait for outstanding ACKs or replies. Cancel in-flight
+                # requests and join the tasks before releasing the semaphore, so
+                # no child can overwrite a queued mutation. Further cancellation
+                # propagates through gather to the children, not past the join.
+                for task in batch:
+                    task.cancel()
+                await asyncio.gather(*batch, return_exceptions=True)
+                raise
         return result
 
     async def add_entries(self, entries):
@@ -613,8 +616,8 @@ adding them one by one.
             if not isinstance(drf, str):
                 raise ValueError(f'drf must be a string -- found {drf}')
 
-        async with self._state_sem as lock:
-            return (await self._add_entries(lock, entries))
+        async with self._state_sem:
+            return await self._add_entries(entries)
 
     async def remove_entry(self, tag):
         """Removes an entry from the list of devices to be acquired.
@@ -651,7 +654,7 @@ Data associated with the 'tag' will continue to be returned until the
         else:
             raise ValueError('tag must be an integer')
 
-    async def _start(self, lock):
+    async def _start(self):
         _log.debug('DPM(id: %d) starting list', self.list_id)
         msg = StartList_request()
         msg.list_id = self.list_id
@@ -672,10 +675,9 @@ then enable the changes all at once.
 
         """
 
-        self.model = model
-
-        async with self._state_sem as lock:
-            await self._start(lock)
+        async with self._state_sem:
+            self.model = model
+            await self._start()
 
     async def stop(self):
         """Stops data acquisition.
@@ -752,6 +754,12 @@ the role.
 
         """
 
+        async with self._state_sem:
+            await self._enable_settings(role)
+            self._settings_role = role
+            self.can_set = True
+
+    async def _enable_settings(self, role):
         # Lazy load the gssapi library so that this doesn't block users
         # who are only doing readings.
 
@@ -795,35 +803,32 @@ the role.
                                                 RequirementFlag.out_of_sequence_detection],
                                          mech=gssapi.MechType.kerberos)
             try:
-                async with self._state_sem as lock:
-                    if role is not None:
-                        await self._add_to_list(lock, 0, f'#ROLE:{role}')
+                if role is not None:
+                    await self._add_to_list(0, f'#ROLE:{role}')
 
-                    # Enter a loop which steps the security context to
-                    # completion (or an error occurs.)
+                # Enter a loop which steps the security context to
+                # completion (or an error occurs.)
 
-                    in_tok = None
-                    while not ctx.complete:
-                        msg = await self._auth_step(bytes(ctx.step(in_tok)))
+                in_tok = None
+                while not ctx.complete:
+                    msg = await self._auth_step(bytes(ctx.step(in_tok)))
 
-                        if not hasattr(msg, 'token'):
-                            break
+                    if not hasattr(msg, 'token'):
+                        break
 
-                        in_tok = msg.token
+                    in_tok = msg.token
 
-                    # Now that the context has been validated, send
-                    # the 'EnableSettings' request with a signed
-                    # message.
+                # Now that the context has been validated, send
+                # the 'EnableSettings' request with a signed
+                # message.
 
-                    msg = EnableSettings_request()
-                    msg.list_id = self.list_id
-                    msg.message = b'1234'
-                    msg.MIC = ctx.get_signature(msg.message)
+                msg = EnableSettings_request()
+                msg.list_id = self.list_id
+                msg.message = b'1234'
+                msg.MIC = ctx.get_signature(msg.message)
 
-                    await self._request(msg)
-                    self._settings_role = role
-                    self.can_set = True
-                    _log.info('DPM(id: %d) settings enabled', self.list_id)
+                await self._request(msg)
+                _log.info('DPM(id: %d) settings enabled', self.list_id)
             finally:
                 del ctx
         finally:

@@ -66,7 +66,8 @@ class OfflineDPM:
         self.requests.append(msg)
         status = ACNET_SUCCESS
         if isinstance(msg, wire.AddToList_request):
-            if msg.drf_request == INVALID_DRF:
+            if msg.drf_request == INVALID_DRF or (
+                    self.failure == 're-register' and msg.list_id == 2 and msg.drf_request == DRF):
                 status = ACNET_ARG
         elif isinstance(msg, wire.Authenticate_request):
             return task, message(wire.Authenticate_reply, serviceName='mock@EXAMPLE.INVALID')
@@ -185,6 +186,25 @@ async def test_legacy_restarts_acquisition_and_recovers_settings_without_replayi
 
 
 @pytest.mark.asyncio
+async def test_legacy_restore_starts_with_per_entry_rejection(offline, fake_gssapi):
+    offline.streams[0] = [ACNET_REQTMO]
+    offline.streams.append([reading()])
+    offline.failure = 're-register'
+    other_tag = TAG + 1
+    async with legacy.DPMContext(offline) as dpm:
+        await dpm.add_entry(other_tag, DRF)
+        await dpm.add_entry(TAG, 'X:OTHER.READING')
+        await dpm.enable_settings()
+        await dpm.start()
+        data = await asyncio.wait_for(dpm.__anext__(), 1)
+        assert data.is_reading_for(TAG)
+        assert dpm.get_entry(other_tag) == DRF  # Retain the intended list for a future reconnect.
+        assert dpm.can_set
+
+    assert [req.list_id for req in offline.requests if isinstance(req, wire.StartList_request)] == [1, 2]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['open-list', 'enable-settings', 'start-list'])
 async def test_legacy_failed_restore_disables_settings(offline, fake_gssapi, failure):
     offline.streams[0] = [ACNET_REQTMO]
@@ -203,3 +223,145 @@ async def test_legacy_failed_restore_disables_settings(offline, fake_gssapi, fai
             await dpm.apply_settings((TAG, 7.25))
 
     assert not any(isinstance(req, wire.ApplySettings_request) for req in offline.requests)
+
+
+@pytest.mark.asyncio
+async def test_legacy_concurrent_start_runs_after_restore(offline, fake_gssapi):
+    offline.streams[0] = [ACNET_REQTMO]
+    offline.streams.append([reading()])
+    authenticating, resume_auth, starting = (asyncio.Event() for _ in range(3))
+    request_reply = offline.request_reply
+
+    async def pause_auth(task, msg, **kwargs):
+        if isinstance(msg, wire.Authenticate_request) and msg.list_id == 2:
+            authenticating.set()
+            await resume_auth.wait()
+        return await request_reply(task, msg, **kwargs)
+
+    async def start_new_model(dpm):
+        starting.set()
+        await dpm.start(model='new-model')
+
+    offline.request_reply = pause_auth
+    async with legacy.DPMContext(offline) as dpm:
+        await dpm.add_entry(TAG, DRF)
+        await dpm.enable_settings()
+        await dpm.start(model='original-model')
+        restore = asyncio.create_task(dpm.__anext__())
+        start = None
+        try:
+            await asyncio.wait_for(authenticating.wait(), 1)
+            start = asyncio.create_task(start_new_model(dpm))
+            await asyncio.wait_for(starting.wait(), 1)
+            resume_auth.set()
+            data, _ = await asyncio.wait_for(asyncio.gather(restore, start), 1)
+            assert data.is_reading_for(TAG)
+        finally:
+            resume_auth.set()
+            if start is not None:
+                start.cancel()
+            restore.cancel()
+            await asyncio.gather(restore, *([start] if start else []), return_exceptions=True)
+
+    restarted = [(req.list_id, req.model) for req in offline.requests if isinstance(req, wire.StartList_request)]
+    assert restarted == [(1, 'original-model'), (2, 'original-model'), (2, 'new-model')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cancel', [False, True], ids=['failure', 'cancellation'])
+async def test_legacy_interrupted_restore_blocks_queued_setting(offline, fake_gssapi, cancel):
+    offline.streams[0] = [ACNET_REQTMO]
+    offline.streams.append([])
+    restarting, resume_start, applying = (asyncio.Event() for _ in range(3))
+    request_reply = offline.request_reply
+
+    async def pause_start(task, msg, **kwargs):
+        if isinstance(msg, wire.StartList_request) and msg.list_id == 2:
+            restarting.set()
+            await resume_start.wait()
+        return await request_reply(task, msg, **kwargs)
+
+    async def apply(dpm):
+        applying.set()
+        await dpm.apply_settings((TAG, 7.25))
+
+    offline.request_reply = pause_start
+    offline.failure = 'start-list'
+    async with legacy.DPMContext(offline) as dpm:
+        await dpm.add_entry(TAG, DRF)
+        await dpm.enable_settings()
+        await dpm.start()
+        restore = asyncio.create_task(dpm.__anext__())
+        setting = None
+        try:
+            await asyncio.wait_for(restarting.wait(), 1)
+            setting = asyncio.create_task(apply(dpm))
+            await asyncio.wait_for(applying.wait(), 1)
+            if cancel:
+                restore.cancel()
+            resume_start.set()
+            with pytest.raises(asyncio.CancelledError if cancel else type(ACNET_REQREJ)):
+                await asyncio.wait_for(restore, 1)
+            with pytest.raises(RuntimeError, match='settings are disabled'):
+                await asyncio.wait_for(setting, 1)
+            assert not dpm.can_set
+        finally:
+            resume_start.set()
+            if setting is not None:
+                setting.cancel()
+            restore.cancel()
+            await asyncio.gather(restore, *([setting] if setting else []), return_exceptions=True)
+
+    assert not any(isinstance(req, wire.ApplySettings_request) for req in offline.requests)
+
+
+@pytest.mark.asyncio
+async def test_legacy_cancelled_restore_unblocks_mutation_without_replay_reply(offline):
+    offline.streams[0] = [ACNET_REQTMO]
+    offline.streams.append([])
+    replaying, cleanup_replay, cancelled_replay, updating = (asyncio.Event() for _ in range(4))
+    request_reply = offline.request_reply
+    new_drf = 'X:OTHER.READING'
+
+    async def no_replay_reply(task, msg, **kwargs):
+        if isinstance(msg, wire.AddToList_request) and msg.list_id == 2 and msg.drf_request == DRF:
+            replaying.set()
+            try:
+                # Rescue a stuck test during cleanup, not with a server reply.
+                await cleanup_replay.wait()
+                raise ACNET_REQTMO
+            except asyncio.CancelledError:
+                cancelled_replay.set()
+                raise
+        return await request_reply(task, msg, **kwargs)
+
+    async def update_entry(dpm):
+        updating.set()
+        await dpm.add_entry(TAG, new_drf)
+
+    offline.request_reply = no_replay_reply
+    async with legacy.DPMContext(offline) as dpm:
+        await dpm.add_entry(TAG, DRF)
+        restore = asyncio.create_task(dpm.__anext__())
+        tasks = {restore}
+        try:
+            await asyncio.wait_for(replaying.wait(), 1)
+            update = asyncio.create_task(update_entry(dpm))
+            tasks.add(update)
+            await asyncio.wait_for(updating.wait(), 1)
+            assert not update.done(), 'entry update interleaved with restoration'
+            restore.cancel()
+            _, pending = await asyncio.wait(tasks, timeout=1)
+            assert not pending, 'restore or queued mutation waited for a replay reply'
+            with pytest.raises(asyncio.CancelledError):
+                restore.result()
+            update.result()
+            assert cancelled_replay.is_set(), 'replay request was not cancelled'
+            assert dpm.get_entry(TAG) == new_drf
+        finally:
+            cleanup_replay.set()
+            for task in tasks:
+                task.cancel()
+            done, pending = await asyncio.wait(tasks, timeout=1)
+            await asyncio.gather(*done, return_exceptions=True)
+            assert not pending, 'restore or queued mutation outlived cleanup'
