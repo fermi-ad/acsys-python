@@ -1,5 +1,7 @@
 # Live GraphQL DPM parity requests
 
+For future ACL domain operations, see the [migration handoff and source checklist](acl-migration.md).
+
 For `extapi-acsys` maintainers: expose enough information through the live
 `acceleratorData` subscription for Python to reproduce the legacy DPM replies
 below. Preserve existing behavior for clients that do not opt in to the new
