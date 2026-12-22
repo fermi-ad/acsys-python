@@ -140,6 +140,6 @@ cython_debug/
 
 # Application specific
 acsys.tgz
-tests/
+/tests/local/
 .python-version
 .vscode

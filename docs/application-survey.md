@@ -1,0 +1,14 @@
+# ACSys Python application survey
+
+This survey records what four public applications do at the linked revisions. The links point to source code or project documentation, not to deployment results.
+
+| Application | What the public source shows |
+| --- | --- |
+| **ap-python-template** | The [shared reader](https://github.com/fermi-ad/ap-python-template/blob/10a2c0e6471c85ed85e969dd328a556fd05a7cc8/src/ap_python_starter_kit/acsys_client.py#L17-L48) calls `acsys.run_client`, enters `DPMContext`, registers tag `0`, calls `start()`, and consumes readings matching that tag. The [GUI](https://github.com/fermi-ad/ap-python-template/blob/10a2c0e6471c85ed85e969dd328a556fd05a7cc8/src/ap_python_starter_kit/gui.py#L58-L98) uses a worker thread and a queue. The [project configuration](https://github.com/fermi-ad/ap-python-template/blob/10a2c0e6471c85ed85e969dd328a556fd05a7cc8/pyproject.toml#L9-L33) pins `acsys-python` v0.12.9. |
+| **datalogger-to-ml** | The [ACNET logger collector](https://github.com/fermi-ad/datalogger-to-ml/blob/222f06892a3f8137afb5dfc1acb346f3e7cd2ba6/datalogger_to_ml/dpm_data/dpm_data.py#L148-L206) uses `pacsys.dpm().get_many()` with source-qualified requests and processes timed arrays with per-sample timestamps. The separate [EPICS archive reader](https://github.com/fermi-ad/datalogger-to-ml/blob/222f06892a3f8137afb5dfc1acb346f3e7cd2ba6/datalogger_to_ml/epics_data.py#L81-L127) calls `subscribe(request, start, end)` and collects timestamped results. |
+| **pyqt-demo** | The [tune helper](https://github.com/fermi-ad/pyqt-demo/blob/9ad43c178ab909bedd956957880e1ef5b3984961/rr_tune.py#L1-L39) reads settings, calls `acsys.scaling.convert_data`, enables DPM settings, and calls `apply_settings`. The [GUI](https://github.com/fermi-ad/pyqt-demo/blob/9ad43c178ab909bedd956957880e1ef5b3984961/tune_gui_2.py#L4-L40) uses that helper. |
+| **FermiBadgerPlugins** | The [read path](https://github.com/fermi-ad/FermiBadgerPlugins/blob/a01014285870111e365b579a67bfe1650392902d/plugins/interfaces/BasicPacsysInterface/__init__.py#L146-L191) uses `pacsys.get_many` and `read_fresh`, checks statuses, and averages fresh readings. The [write path](https://github.com/fermi-ad/FermiBadgerPlugins/blob/a01014285870111e365b579a67bfe1650392902d/plugins/interfaces/BasicPacsysInterface/__init__.py#L273-L316) uses `write_many` and checks readback. |
+
+## `run_client` on Python 3.14
+
+When using **this checkout** on Python 3.14, call `acsys.run_client(main, **kwargs)` from synchronous code. It creates and manages its own event loop, so the calling thread does not need a preconfigured loop. If a loop is already running in that thread, use `await acsys.run_client_async(main, **kwargs)` instead; `run_client` raises in that case. This guidance does not describe the starter kit's pinned release.

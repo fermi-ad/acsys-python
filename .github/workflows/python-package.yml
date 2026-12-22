@@ -14,27 +14,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         os: ["ubuntu-latest"]
-        # This weird hack allows us to use the matrix notation
-        # but do a special run for the legacy Python and OS.
-        # This is the version bundled in AlmaLinux release 9.6
         include:
+          # 3.9.21 is the AlmaLinux 9.6 minimum; setup-python provides it on Ubuntu 24.04.
           - python-version: "3.9.21"
-            os: "ubuntu-latest"
+            os: "ubuntu-24.04"
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v5
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v6
       with:
         python-version: ${{ matrix.python-version }}
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        python -m pip install flake8 pytest
+        python -m pip install flake8 '.[test,graphql,login]'
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names
@@ -43,5 +42,77 @@ jobs:
         flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
     - name: Test with pytest
       run: |
-        pytest
-      continue-on-error: true
+        # Fail before pytest can skip tests for missing optional dependencies.
+        python -c 'import authlib, keyring, requests, websockets.asyncio.server, websockets.asyncio.client, websockets.exceptions'
+        NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 \
+          timeout -k 5s 120s python -m pytest -vv -o faulthandler_timeout=30 tests
+
+  wheel-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        # The build backend derives the version from Git history and tags.
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Set up Python 3.13
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.13"
+    - name: Build wheel and sdist and smoke-test the installed wheel
+      shell: bash
+      run: |
+        smoke_dir=$(mktemp -d "$RUNNER_TEMP/acsys-wheel.XXXXXX")
+        trap 'rm -rf -- "$smoke_dir"' EXIT
+        python -I -m pip install build
+        python -I -m build --sdist --wheel --outdir "$smoke_dir/dist"
+
+        # Use the sdist's tests and fixtures, not a copy from the checkout.
+        mkdir "$smoke_dir/source"
+        tar -xzf "$smoke_dir"/dist/*.tar.gz --strip-components=1 -C "$smoke_dir/source"
+        mv "$smoke_dir/source/tests" "$smoke_dir/source/examples" "$smoke_dir/"
+        git ls-files tests | sort > "$smoke_dir/expected-tests"
+        (cd "$smoke_dir" && find tests -type f | sort) | diff -u "$smoke_dir/expected-tests" -
+        cd "$smoke_dir"
+        unset PYTHONPATH PYTHONHOME
+        python -I -m venv venv
+        python="$smoke_dir/venv/bin/python"
+        wheels=(dist/*.whl)
+        "$python" -I -m pip install "${wheels[0]}[test,graphql,login]"
+        "$python" -I -m pip check
+
+        "$python" -I - <<'PY'
+        from importlib import metadata, util
+        from pathlib import Path
+        from sysconfig import get_path
+
+        import acsys
+        import authlib, keyring, requests, websockets.asyncio.server, websockets.asyncio.client, websockets.exceptions
+
+        dist = metadata.distribution("acsys")
+        assert dist.metadata["Name"] == "acsys", dist.metadata["Name"]
+        assert dist.version and dist.version == acsys.__version__, dist.version
+        package = Path(acsys.__file__).resolve()
+        assert package.is_relative_to(Path(get_path("purelib")).resolve()), package
+        assert package == Path(dist.locate_file("acsys/__init__.py")).resolve(), package
+        assert util.find_spec("acsys.settings") is None
+        assert any(ep.group == "console_scripts" and ep.name == "acsys"
+                   and ep.value == "acsys._cli:main" for ep in dist.entry_points)
+        PY
+        ./venv/bin/acsys --help
+        ./venv/bin/acsys --version
+        ./venv/bin/acsys doctor
+
+        # The tracked suite uses mocks and loopback servers, not live services.
+        NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 \
+          timeout -k 5s 120s "$python" -I -m pytest -vv -o faulthandler_timeout=30 --import-mode=importlib tests
+
+        # Rebuild from the original tarball outside Git, then rerun against that install.
+        version=$(./venv/bin/acsys --version)
+        "$python" -I -m pip install --force-reinstall --no-deps --no-cache-dir dist/*.tar.gz
+        test "$(./venv/bin/acsys --version)" = "$version"
+        "$python" -I -m pip check
+        NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 \
+          timeout -k 5s 120s "$python" -I -m pytest -vv -o faulthandler_timeout=30 --import-mode=importlib tests
